@@ -1,4 +1,4 @@
-/* OpenQPEP Official Release 1.1.0 (OpenQPEP/1.1.0) */
+/* OpenQPEP Official Release 1.0.0 (OpenQPEP/1.0.0) */
 package com.calyxlabs.mail;
 
 import android.app.Activity;
@@ -12,7 +12,6 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import java.io.ByteArrayOutputStream;
@@ -25,13 +24,6 @@ public class MainActivity extends Activity implements Runnable {
     private String lastUrl = "";
     private String pendingTarget = "";
     private String pendingData = "";
-
-    private final class CalyxHardwareBridge {
-        @JavascriptInterface
-        public double getDeviceRamGiB() {
-            return MainActivity.this.getDeviceRamGiB();
-        }
-    }
 
     private static String sanitizeFilename(String rawName) {
         if (rawName == null) return "calyxmail_export.bin";
@@ -70,13 +62,10 @@ public class MainActivity extends Activity implements Runnable {
         ws.setDomStorageEnabled(true);
         ws.setAllowFileAccess(true);
         ws.setAllowContentAccess(false);
-        ws.setAllowFileAccessFromFileURLs(false);
-        ws.setAllowUniversalAccessFromFileURLs(false);
         wv.clearCache(true);
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
         wv.setWebChromeClient(new CalyxChromeClient());
-        wv.addJavascriptInterface(new CalyxHardwareBridge(), "CalyxHardwareBridge");
         wv.setSystemUiVisibility(0x1706);
         setContentView(wv);
         hideSystemBars();
@@ -125,7 +114,7 @@ public class MainActivity extends Activity implements Runnable {
             lastUrl = url;
             int idx = url.lastIndexOf("|");
             if (idx < 0) return;
-            pendingTarget = url.substring(idx + 1).replaceAll("[^a-zA-Z0-9_]", "");
+            pendingTarget = url.substring(idx + 1);
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
@@ -184,7 +173,7 @@ public class MainActivity extends Activity implements Runnable {
         } catch (Exception ignored) {}
     }
 
-    /* OpenQPEP Official Release 1.1.0: Read-only native ActivityManager.MemoryInfo helper for >= 12 GB RAM gate */
+    /* OpenQPEP Official Release 1.0.0: Read-only native ActivityManager.MemoryInfo helper for >= 12 GB RAM gate */
     private double getDeviceRamGiB() {
         android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(android.content.Context.ACTIVITY_SERVICE);
         if (am == null) return 0.0;

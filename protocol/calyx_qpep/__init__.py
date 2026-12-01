@@ -1,5 +1,5 @@
 """
-OpenQPEP by Calyx Labs Inc. — Official Release 1.1.0 (v1.1.0, Modular Cryptographic Kernel)
+OpenQPEP by Calyx Labs Inc. — Official Release 1.3.0 (v1.3.0, Modular Cryptographic Kernel)
 Clean official API facade over calyx_qpep.primitives.*, calyx_qpep.lattice.*, compat_server, and protocol.
 """
 from .compat_server import SlidingWindowRateLimiter
@@ -28,9 +28,55 @@ from .exceptions import (
     QPEPTruncationError,
     QPEPWireFormatError,
 )
-from .native.loader import is_native_available, native_backend_info, set_native_enabled
-from .passphrase import PassphraseValidationResult, analyze_passphrase, enforce_passphrase_policy
-from .primitives import SecretBuffer, ct_cmov, ct_eq, qsponge_512, qsponge_var, zeroize_bytes
+from .kdf import (
+    argon2id_raw,
+    benchmark_kdf,
+    calibrate_kdf_for_device,
+    compute_safe_memory_ceiling_kib,
+    enforce_kdf_memory_ceiling,
+    get_active_kdf_backend,
+    get_available_kdf_backends,
+    select_kdf_profile,
+    validate_kdf_params,
+    verify_argon2id_backend_parity,
+)
+from .native.loader import (
+    is_native_available,
+    native_abi_version,
+    native_backend_info,
+    native_version_string,
+    set_native_enabled,
+)
+from .passphrase import (
+    PassphraseValidationResult,
+    analyze_passphrase,
+    enforce_passphrase_policy,
+    estimate_passphrase_entropy_bits,
+)
+from .primitives import (
+    CC512SIV,
+    LockedMemoryBuffer,
+    SecretBuffer,
+    cc512_decrypt,
+    cc512_encrypt,
+    cc512_siv_decrypt,
+    cc512_siv_encrypt,
+    cc512_siv_unwrap_key,
+    cc512_siv_wrap_key,
+    ct_cmov,
+    ct_eq,
+    disable_core_dumps,
+    harden_process_memory,
+    memory_security_status,
+    qsponge_512,
+    qsponge_var,
+    strict_ed448_verify,
+    validate_ed448_point,
+    validate_x448_public_key,
+    zeroize_bytes,
+    zeroize_many,
+    zeroize_secret_dict,
+)
 from .protocol import (
     QUANTUM_IMMUNITY_MATRIX,
     SUPPORTED_FILE_EXTENSIONS,
@@ -38,6 +84,12 @@ from .protocol import (
     OpenQPEPProtocol,
     QPEPKeyRing,
     detect_file_extension_and_mime,
+)
+
+from .wire import (
+    safe_zlib_decompress,
+    strict_b64decode,
+    strict_json_loads,
 )
 
 __version__ = UNIVERSAL_VERSION
@@ -66,12 +118,42 @@ __all__ = [
     "ct_eq",
     "ct_cmov",
     "SecretBuffer",
+    "LockedMemoryBuffer",
     "zeroize_bytes",
+    "zeroize_many",
+    "zeroize_secret_dict",
+    "disable_core_dumps",
+    "harden_process_memory",
+    "memory_security_status",
+    "cc512_encrypt",
+    "cc512_decrypt",
+    "cc512_siv_encrypt",
+    "cc512_siv_decrypt",
+    "cc512_siv_wrap_key",
+    "cc512_siv_unwrap_key",
+    "CC512SIV",
     "qsponge_512",
     "qsponge_var",
+    "strict_ed448_verify",
+    "validate_ed448_point",
+    "validate_x448_public_key",
     "PassphraseValidationResult",
     "analyze_passphrase",
     "enforce_passphrase_policy",
+    "estimate_passphrase_entropy_bits",
+    "argon2id_raw",
+    "benchmark_kdf",
+    "calibrate_kdf_for_device",
+    "compute_safe_memory_ceiling_kib",
+    "enforce_kdf_memory_ceiling",
+    "get_active_kdf_backend",
+    "get_available_kdf_backends",
+    "select_kdf_profile",
+    "validate_kdf_params",
+    "verify_argon2id_backend_parity",
+    "strict_b64decode",
+    "strict_json_loads",
+    "safe_zlib_decompress",
     "CalyxQPEPProtocol",
     "OpenQPEPProtocol",
     "QPEPKeyRing",
@@ -79,6 +161,8 @@ __all__ = [
     "QUANTUM_IMMUNITY_MATRIX",
     "detect_file_extension_and_mime",
     "is_native_available",
+    "native_abi_version",
+    "native_version_string",
     "native_backend_info",
     "set_native_enabled",
     "SlidingWindowRateLimiter",

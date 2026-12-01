@@ -1,8 +1,8 @@
 {
   "schema": "openqpep-kat-v3",
   "family": "beyond_lwe",
-  "protocol_version": "OpenQPEP/1.1.0",
-  "universal_version": "1.1.0",
+  "protocol_version": "OpenQPEP/1.3.0",
+  "universal_version": "1.3.0",
   "suite_id": "CRT-RSD512",
   "suite_name": "Calyx Rank-Metric Tensor: CRT-RSD512 + QMQ-512 (All-Devices Signature Default \u2014 All Devices)",
   "qlx_tier": "CRT-RSD512",
@@ -17,9 +17,9 @@
     "public_material_bytes": 4062,
     "public_material_sha3_512": "54359e0b2ac08f899d96b4797eff05249739884f8329c149b9d378ce0272331f4e5c0575edbd37a79f0df995ce0c4d05d035065d1e0c1d4a33d86461639ed855",
     "ct_bytes": 2213,
-    "ct_sha3_512": "659f8357240ab96a3f59fc36fc80db7e52da584b25c30e93baf443c45314ed4fd2f00338a6d60a9d900a6f69a667753fa16ba086fe953ef128fffe74b7df5c00",
+    "ct_sha3_512": "30d1c048d607d314f7047c9a6339ae50d360bb2823a8d593f9e9b83434c773082715b4fe2e5d7f75f8ddb9c12a201d61dd7192429600ba5eb5d8d892c23f7430",
     "sig_bytes": 700,
-    "sig_sha3_512": "5e08062d1db47190b90fd5df4251b3af04f624d9c1f35f712a12eff7278cbd6daf738211589a250f51a7e06deab48f996a8b5aaa721c2dc62ab4343423360cb4",
+    "sig_sha3_512": "c29e7ae73616eda9c41310014cc9a679e4900dba8be9686a48299c1a6ffddc7b9ea4a8c37c0d8495da3c1c269a02517e0396ce43abe81c5c3e3237f880e936ad",
     "qpkrf_roundtrip_verified": true,
     "decrypt_verified": true,
     "signature_verified": true

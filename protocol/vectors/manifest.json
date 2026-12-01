@@ -1,6 +1,6 @@
 {
-  "protocol_version": "OpenQPEP/1.1.0",
-  "universal_version": "1.1.0",
+  "protocol_version": "OpenQPEP/1.3.0",
+  "universal_version": "1.3.0",
   "suite_count": 10,
   "vectors": [
     {
@@ -11,7 +11,7 @@
       "wire_magic_hex": "895150450500",
       "qlx_ct_bytes": 1088,
       "qvs_sig_bytes": 1600,
-      "sha3_512": "6a3eab0d042edbdb17420e98f97e4e3673ba0b5d164456ce430dfd0d9e65b61467db12d0a5d90bf956a7675ad5488bc7b75f3de98dd2eff0836417042a3618c0"
+      "sha3_512": "3da23867bdc2ba943c80c90bca71ed7b47f55e3d3cf126407e375d07c47bde2f039d30e9c2ee21eca00141ac38fc3eea163d812d4d159b17b8597ef516f611a8"
     },
     {
       "file": "kat_qlx1024_qvs87.json",
@@ -21,7 +21,7 @@
       "wire_magic_hex": "895150450500",
       "qlx_ct_bytes": 1568,
       "qvs_sig_bytes": 2368,
-      "sha3_512": "320b6254ca3619f7cc3a32ecc1096d6d47ec9d5d362ab430ef41c03c93e4c1ab2fc5f70217c12b69175ad117e9ae8a2d1e8de47b3197798859a67a7342a8149b"
+      "sha3_512": "71a5a594ef91a268a74b116460e746e867b80535927431e9f7cb89dbb948d06b3a485a6764988fcc7f590bad36a582e9e846d5bf9b04404b59857ca34508b437"
     },
     {
       "file": "kat_qlx2048_qvs128.json",
@@ -31,7 +31,7 @@
       "wire_magic_hex": "895150450500",
       "qlx_ct_bytes": 2976,
       "qvs_sig_bytes": 3904,
-      "sha3_512": "b2c6087ae8ddbde086243cf6413bc8588f46152ce2daa4ebcbca59c5040164f789d59ad6a08074e1ef408acc0d09d8ff8fea17b557c3a1ef21813785769a555b"
+      "sha3_512": "ecf6e7dde9346abd4d93cfb1b93c5544d23cd85850db730fd4c03d05670b4afe26d655fb436f9b8066b0ab8be4eacfe9d46697b5fcf835452fd937aecfdd02a4"
     },
     {
       "file": "kat_qlx4096_qvs256.json",
@@ -41,7 +41,7 @@
       "wire_magic_hex": "895150450500",
       "qlx_ct_bytes": 5792,
       "qvs_sig_bytes": 5440,
-      "sha3_512": "7b24fc2695e6e46b5d3e7a585cc413d8e348d838034ef30303667660ca54cb5c700ce769d0c0eafb763e4e3c0682d37619fc5f778625326e3a8fc02daf713ed4"
+      "sha3_512": "fc1fbeaa6a571750b1ef135a9a6798fd22b1efa5503a3a0ffd15f0a08711ec77f99c8eef7cd296c237bae4a0d4ebe9562bb5496a8432cf58de320d7682f98127"
     },
     {
       "file": "kat_qlx16384_qvs1024.json",
@@ -51,7 +51,7 @@
       "wire_magic_hex": "895150450500",
       "qlx_ct_bytes": 23168,
       "qvs_sig_bytes": 10816,
-      "sha3_512": "59a3820bddc3f17d8f9538d0739e09b263f77c9711e7bf0f001fca1ff0210198ea29c362ce19079679c539ef4114ac6165033aa9b43ba3a66fee292184b6ec0c"
+      "sha3_512": "829f51eeb795ac7d54b671e066fa59ed2b6ef96313c4f1cc3b488f5a985254a890f4e3fef93339ee4cf1828f251b8cc61a520a4272d508d84248ed4f0fca6663"
     },
     {
       "file": "kat_cif_sqi512.json",
@@ -61,7 +61,7 @@
       "wire_magic_hex": "895150450500",
       "ct_bytes": 970,
       "sig_bytes": 4859,
-      "sha3_512": "edbffadca53f42f0ab13edff5c165aa25f0a0b0aaec535aa64bf46c3fe3e5f5e91b904ec51eba1b06480e840f427907bfb2aa79df50d28c8bff29612fee729c5"
+      "sha3_512": "91c776e319dc1683f43dc928c0fc97026316ee8477049ebd6947cf5a66b538592df69a7d8b4886733b650ea85fb5fd6a4ece475175655b50c2dd9360efedcea6"
     },
     {
       "file": "kat_crt_rsd512.json",
@@ -71,7 +71,7 @@
       "wire_magic_hex": "895150450500",
       "ct_bytes": 2213,
       "sig_bytes": 700,
-      "sha3_512": "4700d636c20ed3c0bca597519ecc314316501876ba044ca40a8344311c3853c95a244fefc9b1472090baaf912f1e009dfb320959f774007df15e5301fea32cd8"
+      "sha3_512": "107f6764f30241e3503305ca8e6b175f09bb0f3a39783ad02fed2b147f511f525dcbb5125df806706b898828a12438d8f5cf96410d58b5a8b90b922a6b713f49"
     },
     {
       "file": "kat_cgm8192.json",
@@ -81,7 +81,7 @@
       "wire_magic_hex": "895150450500",
       "ct_bytes": 996,
       "sig_bytes": 4756,
-      "sha3_512": "599e034c5536a6409fbacbfbae2a8546e19eb70b14122c8106038293a9305558713c3e97043076e972b710ee8b35a1f0302f0ab111a06f2bd531e6d1e2fb2798"
+      "sha3_512": "3e2ff77ba51e7e5706b7d64d01d9b0e87096b18040cd385e65a726568a2589c26d960dc6655d0b46f846de84db3b25e391faea869aa62b7fe2906e017a2181d1"
     },
     {
       "file": "kat_culc2048.json",
@@ -91,7 +91,7 @@
       "wire_magic_hex": "895150450500",
       "ct_bytes": 3161,
       "sig_bytes": 4934,
-      "sha3_512": "dc82ca24fd4b0e182d1aeda267e739046b51806e55cad739138b8604c65fd726b6dccaf463cea2825587443337c5ed2ff755c4dc808b6f14dbaad54169c6fe39"
+      "sha3_512": "8d0b57955a4c3ae77249866e91d76b88a9f48806723f1dbed1e76043491db7a219fe1c4378565f9dbdc4011bfd93f0a8403bb971ad47f67285a626460ab63fee"
     },
     {
       "file": "kat_csp_omega.json",
@@ -101,7 +101,7 @@
       "wire_magic_hex": "895150450500",
       "ct_bytes": 3434,
       "sig_bytes": 5633,
-      "sha3_512": "786018fe8e11881cfc902fb34192caca5c25ffa54ccd96cca8b023e18664e0e2b93f016c04361c3aa08861ccab7085452ef639716797e61c831c841e75ca9758"
+      "sha3_512": "597e6c0958c6ec8594a9ef99dbb6a46c23c8bd2a5b8e142a27e7de95781588500457a1a367e3a2d755bf27c1412f859901636168930e50723070faf2bfe2b3c6"
     }
   ]
 }

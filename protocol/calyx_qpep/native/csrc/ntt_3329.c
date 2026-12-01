@@ -1,15 +1,14 @@
 /*
  * OpenQPEP Native C99 / SIMD Accelerated 7-Layer NTT over Z_3329[X]/(X^256 + 1)
- * Official Release 1.1.0 (v1.1.0) — Calyx Labs Inc. (CPOSLS-1.0)
+ * Official Release 1.3.0 (v1.3.0) — Calyx Labs Inc. (CPOSLS-1.0)
  *
  * Thread-safe compile-time const twiddle tables (zero lazy-init data races) and
  * branchless conditional modular reduction, bit-for-bit identical to ntt_3329.py.
  */
-#include <stdint.h>
-#include <stddef.h>
+#include "openqpep.h"
 
-#define QLX_Q 3329
-#define QLX_N 256
+#define QLX_Q OPENQPEP_QLX_Q
+#define QLX_N OPENQPEP_QLX_N
 #define INV_128_3329 3303
 
 static const int32_t ZETAS_3329[128] = {
@@ -35,27 +34,32 @@ static const int32_t ZETAS_BASE_3329[128] = {
 };
 
 static inline int32_t ct_caddq_3329(int32_t a) {
-    return a + ((a >> 31) & QLX_Q);
+    int32_t mask = -(int32_t)((uint32_t)a >> 31);
+    return a + (mask & QLX_Q);
 }
 
 static inline int32_t ct_csubq_3329(int32_t a) {
     int32_t d = a - QLX_Q;
-    return d + ((d >> 31) & QLX_Q);
+    int32_t mask = -(int32_t)((uint32_t)d >> 31);
+    return d + (mask & QLX_Q);
 }
 
-static inline int32_t cmod_3329(int32_t x) {
-    int32_t r = x % QLX_Q;
-    return ct_caddq_3329(r);
+static inline int32_t ct_barrett_3329(int64_t x) {
+    /* Division-free branchless Barrett mod 3329, exact for all |x| <= 2^35 with zero signed-shift UB. */
+    uint64_t u = (uint64_t)(x + (10400000LL * 3329LL));
+    uint64_t t = (u * 20642678ULL) >> 36;
+    int32_t r = (int32_t)(u - t * (uint64_t)QLX_Q);
+    return ct_csubq_3329(r);
 }
 
-void openqpep_ntt_3329(int32_t *p) {
+OPENQPEP_API void openqpep_ntt_3329(int32_t *p) {
     if (!p) return;
     int k = 1;
     for (int length = 128; length >= 2; length >>= 1) {
         for (int start = 0; start < 256; start += 2 * length) {
             int32_t zeta = ZETAS_3329[k++];
             for (int j = start; j < start + length; j++) {
-                int32_t t = (zeta * p[j + length]) % QLX_Q;
+                int32_t t = ct_barrett_3329((int64_t)zeta * (int64_t)p[j + length]);
                 int32_t u = p[j];
                 p[j + length] = ct_caddq_3329(u - t);
                 p[j] = ct_csubq_3329(u + t);
@@ -64,7 +68,7 @@ void openqpep_ntt_3329(int32_t *p) {
     }
 }
 
-void openqpep_inv_ntt_3329(int32_t *p) {
+OPENQPEP_API void openqpep_inv_ntt_3329(int32_t *p) {
     if (!p) return;
     int k = 127;
     for (int length = 2; length <= 128; length <<= 1) {
@@ -75,16 +79,16 @@ void openqpep_inv_ntt_3329(int32_t *p) {
                 int32_t sum = ct_csubq_3329(t + p[j + length]);
                 int32_t diff = ct_caddq_3329(t - p[j + length]);
                 p[j] = sum;
-                p[j + length] = (zeta * diff) % QLX_Q;
+                p[j + length] = ct_barrett_3329((int64_t)zeta * (int64_t)diff);
             }
         }
     }
     for (int i = 0; i < 256; i++) {
-        p[i] = cmod_3329(p[i] * INV_128_3329);
+        p[i] = ct_barrett_3329((int64_t)p[i] * (int64_t)INV_128_3329);
     }
 }
 
-void openqpep_ntt_base_mul_3329(const int32_t *a_hat, const int32_t *b_hat, int32_t *out) {
+OPENQPEP_API void openqpep_ntt_base_mul_3329(const int32_t *a_hat, const int32_t *b_hat, int32_t *out) {
     if (!a_hat || !b_hat || !out) return;
     for (int i = 0; i < 128; i++) {
         int32_t a0 = a_hat[2 * i];
@@ -92,21 +96,38 @@ void openqpep_ntt_base_mul_3329(const int32_t *a_hat, const int32_t *b_hat, int3
         int32_t b0 = b_hat[2 * i];
         int32_t b1 = b_hat[2 * i + 1];
         int32_t gamma = ZETAS_BASE_3329[i];
-        int64_t r0 = (int64_t)a0 * b0 + ((int64_t)a1 * b1 % QLX_Q) * gamma;
-        int64_t r1 = (int64_t)a0 * b1 + (int64_t)a1 * b0;
-        out[2 * i] = (int32_t)(r0 % QLX_Q);
-        out[2 * i + 1] = (int32_t)(r1 % QLX_Q);
+        int64_t prod1 = (int64_t)ct_barrett_3329((int64_t)a1 * (int64_t)b1);
+        int64_t r0 = (int64_t)a0 * (int64_t)b0 + prod1 * (int64_t)gamma;
+        int64_t r1 = (int64_t)a0 * (int64_t)b1 + (int64_t)a1 * (int64_t)b0;
+        out[2 * i] = ct_barrett_3329(r0);
+        out[2 * i + 1] = ct_barrett_3329(r1);
     }
 }
 
-void openqpep_poly_add_3329(const int32_t *a, const int32_t *b, int32_t *out) {
+OPENQPEP_API void openqpep_ntt_base_mul_acc_3329(int32_t *acc, const int32_t *a_hat, const int32_t *b_hat) {
+    if (!acc || !a_hat || !b_hat) return;
+    for (int i = 0; i < 128; i++) {
+        int32_t a0 = a_hat[2 * i];
+        int32_t a1 = a_hat[2 * i + 1];
+        int32_t b0 = b_hat[2 * i];
+        int32_t b1 = b_hat[2 * i + 1];
+        int32_t gamma = ZETAS_BASE_3329[i];
+        int64_t prod1 = (int64_t)ct_barrett_3329((int64_t)a1 * (int64_t)b1);
+        int64_t r0 = (int64_t)acc[2 * i] + (int64_t)a0 * (int64_t)b0 + prod1 * (int64_t)gamma;
+        int64_t r1 = (int64_t)acc[2 * i + 1] + (int64_t)a0 * (int64_t)b1 + (int64_t)a1 * (int64_t)b0;
+        acc[2 * i] = ct_barrett_3329(r0);
+        acc[2 * i + 1] = ct_barrett_3329(r1);
+    }
+}
+
+OPENQPEP_API void openqpep_poly_add_3329(const int32_t *a, const int32_t *b, int32_t *out) {
     if (!a || !b || !out) return;
     for (int i = 0; i < 256; i++) {
         out[i] = ct_csubq_3329(a[i] + b[i]);
     }
 }
 
-void openqpep_poly_sub_3329(const int32_t *a, const int32_t *b, int32_t *out) {
+OPENQPEP_API void openqpep_poly_sub_3329(const int32_t *a, const int32_t *b, int32_t *out) {
     if (!a || !b || !out) return;
     for (int i = 0; i < 256; i++) {
         out[i] = ct_caddq_3329(a[i] - b[i]);

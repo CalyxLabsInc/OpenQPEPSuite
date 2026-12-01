@@ -1,9 +1,9 @@
 """
-OpenQPEP by Calyx Labs Inc. — Official Release 1.1.0 (v1.1.0)
+OpenQPEP by Calyx Labs Inc. — Official Release 1.3.0 (v1.3.0)
 Canonical Post-Quantum Hybrid Protocol Reference Engine.
 Licensed under Calyx Public Open Source Specifications v1.0 License (CPOSLS-1.0).
 
-Official Release 1.1.0 Architecture:
+Official Release 1.3.0 Architecture:
   - Wire Format: Strict Official Wire Format v5 (\\x89QPE\\x05\\x00) & Compact TLV v5.1 (\\x89QPE\\x05\\x01).
   - KDF Envelope: Mandatory kdf_version: 4 (RFC 9106 QPKD-Argon2id + qSponge-512, "OpenQPEP/1.0.0").
   - Symmetric AEAD: CMT-4 Key-Committing Calyx-Cascade-512 (AES-256-GCM + ChaCha20-Poly1305 + qSponge-512).
@@ -12,10 +12,12 @@ Official Release 1.1.0 Architecture:
     with QPEPLegacyProtocolError.
 """
 import base64
+import binascii
 import hashlib
 import hmac
 import json
 import os
+import unicodedata
 import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -45,6 +47,7 @@ from .constants import (
     MANDATORY_KDF_VERSION,
     MAX_ARMOR_BYTES,
     MAX_DECOMPRESSED_BYTES,
+    MAX_WIRE_FRAME_BYTES,
     PACKET_TYPE_KEYRING,
     PACKET_TYPE_SIGNATURE,
     PACKET_TYPE_SINGLE,
@@ -70,21 +73,40 @@ from .kdf.argon2id_cascade import derive_qpkrf_keys_v4
 from .passphrase import analyze_passphrase, enforce_passphrase_policy
 from .primitives.cc512_aead import cc512_decrypt as _cc512_decrypt_mod
 from .primitives.cc512_aead import cc512_encrypt as _cc512_encrypt_mod
-from .primitives.consttime import ct_eq
+from .primitives.consttime import ct_eq, ct_eq_str
 from .primitives.hgc448 import (
     ed448_keygen,
     ed448_sign,
     ed448_verify,
+    strict_ed448_verify,
+    validate_ed448_point,
+    validate_x448_public_key,
     x448_exchange,
     x448_keygen,
 )
-from .primitives.zeroize import SecretBuffer
+from .primitives.zeroize import SecretBuffer, zeroize_bytes, zeroize_secret_dict
 from .qlx_lattice import QLX_TIERS, QVS_TIERS, QLXEngine, QVSEngine, qsponge_512, qsponge_var
-from .wire.armor import FORBIDDEN_ARMOR_HEADERS, _compute_armor_crc, _validate_header_token
+from .wire.armor import (
+    FORBIDDEN_ARMOR_HEADERS,
+    MAX_ARMOR_BLANK_LINES,
+    MAX_ARMOR_BODY_LINE_LEN,
+    MAX_ARMOR_HEADER_COUNT,
+    MAX_ARMOR_HEADER_LINE_LEN,
+    MAX_ARMOR_LINES,
+    _compute_armor_crc,
+    _has_forbidden_control_or_bidi,
+    _validate_header_token,
+    _verify_armor_crc_strict,
+    safe_zlib_decompress,
+    strict_b64decode,
+    strict_json_loads,
+)
 from .wire.file_registry import SUPPORTED_FILE_EXTENSIONS, detect_file_extension_and_mime
 from .wire.framing import pack_wire_frame, unpack_wire_frame
 
-# Hardened Post-Quantum & AI-Cryptanalysis Immunity Profile for OpenQPEP Official Release 1.1.0
+MAX_PACKET_CHUNKS = 2048  # 2048 x 64 KiB = 128 MiB max chunks per packet (CPU-DoS ceiling)
+
+# Hardened Post-Quantum & AI-Cryptanalysis Immunity Profile for OpenQPEP Official Release 1.3.0
 QUANTUM_IMMUNITY_MATRIX: Dict[str, Dict[str, str]] = {
     "JVG_AND_SHOR": {
         "threat": "Hybrid QNTT Factorization & Shor's Algorithm",
@@ -125,8 +147,10 @@ QUANTUM_IMMUNITY_MATRIX: Dict[str, Dict[str, str]] = {
     "SIDE_CHANNEL_AND_FAULT_INJECTION": {
         "threat": "Side-Channel Timing & Glitch/Rowhammer Fault Injection Attacks",
         "mitigation": (
-            "Enforces Verify-Before-Emit Fault-Guard across QVS, UOV, and CSIDH-512 SeaSign signatures, "
-            "compile-time thread-safe C99 NTT tables, constant-time ct_eq/ct_cmov checks, and compiler-barrier openqpep_explicit_bzero."
+            "Enforces FIPS 204-style hedged deterministic signing and mandatory Verify-Before-Emit Fault-Guard "
+            "across all 10 suites (QVS, Ed448, QHS-512, QMQ-512, CIF-SQI-512, CSP-Omega), compile-time thread-safe "
+            "C99 NTT tables, constant-time ct_eq/ct_cmov checks, OS mlock/MADV_DONTDUMP guard-page arenas, and "
+            "compiler-barrier openqpep_explicit_bzero + openqpep_is_zeroed verification."
         ),
     },
 }
@@ -137,21 +161,12 @@ def _b64e(data: bytes) -> str:
 
 
 def _b64d(text: str) -> bytes:
-    return base64.b64decode(text.encode("ascii"))
+    return strict_b64decode(text)
 
 
 def _safe_zlib_decompress(data: bytes, max_bytes: int = MAX_DECOMPRESSED_BYTES) -> bytes:
-    """Decompresses zlib payload with a hard byte ceiling to defeat decompression-bomb DoS attacks."""
-    dobj = zlib.decompressobj()
-    out = dobj.decompress(data, max_bytes + 1)
-    if len(out) > max_bytes or dobj.unconsumed_tail:
-        raise QPEPWireFormatError(
-            f"Decompressed payload exceeds safety ceiling ({max_bytes:,} bytes); decompression bomb rejected."
-        )
-    tail = dobj.flush(max_bytes + 1 - len(out))
-    if len(out) + len(tail) > max_bytes or not dobj.eof:
-        raise QPEPWireFormatError("Corrupted or oversized compressed OpenQPEP payload.")
-    return out + tail
+    """Decompresses zlib payload with dual byte-ceiling and zip-bomb ratio defenses."""
+    return safe_zlib_decompress(data, max_bytes=max_bytes)
 
 
 def _canonical_blwe_digest(public_bundle: Dict[str, Any]) -> bytes:
@@ -242,9 +257,13 @@ def _armor_wrap(
 
 
 def _armor_unwrap(armored_text: str, expected_label: Optional[str] = None) -> Tuple[str, Dict[str, str], bytes]:
-    if not isinstance(armored_text, str) or len(armored_text) > MAX_ARMOR_BYTES:
+    if not isinstance(armored_text, str) or not armored_text or len(armored_text) > MAX_ARMOR_BYTES:
         raise QPEPWireFormatError("ASCII armor input missing or exceeds maximum allowed size.")
+    if armored_text.count("\n") > MAX_ARMOR_LINES:
+        raise QPEPWireFormatError(f"ASCII armor exceeds maximum allowed line count ({MAX_ARMOR_LINES}).")
     lines = [line.strip() for line in armored_text.strip().splitlines()]
+    if len(lines) > MAX_ARMOR_LINES:
+        raise QPEPWireFormatError(f"ASCII armor exceeds maximum allowed line count ({MAX_ARMOR_LINES}).")
     if not lines or not lines[0].startswith("-----BEGIN ") or not lines[-1].startswith("-----END "):
         raise QPEPWireFormatError("Invalid OpenQPEP armor header/footer.")
     begin_label = lines[0][len("-----BEGIN ") : -len("-----")]
@@ -258,50 +277,78 @@ def _armor_unwrap(armored_text: str, expected_label: Optional[str] = None) -> Tu
             raise QPEPWireFormatError(f"Expected armor label '{expected_label}', got '{begin_label}'")
 
     metadata: Dict[str, str] = {}
-    idx = 1
-    while idx < len(lines) - 1 and lines[idx] != "":
-        if ":" in lines[idx]:
-            k, v = lines[idx].split(":", 1)
-            metadata[k.strip()] = v.strip()
-        idx += 1
-    if idx < len(lines) - 1 and lines[idx] == "":
-        idx += 1
+    seen_meta_keys = set()
+    b64_chunks: List[str] = []
+    checksum_line: Optional[str] = None
+    in_body = False
+    blank_lines = 0
 
-    b64_chunks = []
-    checksum_line = None
-    for line in lines[idx:-1]:
-        if line.startswith("="):
+    for line in lines[1:-1]:
+        if not in_body:
+            if line == "":
+                in_body = True
+                blank_lines += 1
+                continue
+            if ":" in line:
+                if len(line) > MAX_ARMOR_HEADER_LINE_LEN:
+                    raise QPEPWireFormatError("OpenQPEP armor header line exceeds maximum allowed length.")
+                k, v = line.split(":", 1)
+                ks, vs = k.strip(), v.strip()
+                _validate_header_token(ks, vs)
+                k_low = ks.lower()
+                if k_low in seen_meta_keys:
+                    raise QPEPWireFormatError(f"Duplicate OpenQPEP armor header '{ks}' rejected.")
+                seen_meta_keys.add(k_low)
+                if len(seen_meta_keys) > MAX_ARMOR_HEADER_COUNT:
+                    raise QPEPWireFormatError("Too many OpenQPEP armor header lines.")
+                metadata[ks] = vs
+            else:
+                in_body = True
+                if line.startswith("="):
+                    checksum_line = line[1:].strip()
+                else:
+                    if len(line) > MAX_ARMOR_BODY_LINE_LEN:
+                        raise QPEPWireFormatError(
+                            f"OpenQPEP armor body line exceeds maximum allowed length ({MAX_ARMOR_BODY_LINE_LEN} chars)."
+                        )
+                    b64_chunks.append(line)
+        else:
+            if not line:
+                blank_lines += 1
+                if blank_lines > MAX_ARMOR_BLANK_LINES:
+                    raise QPEPWireFormatError("Excessive blank lines inside OpenQPEP ASCII armor payload.")
+                continue
+            if line.startswith("="):
+                if checksum_line is not None:
+                    raise QPEPWireFormatError("Duplicate OpenQPEP armor checksum line.")
+                checksum_line = line[1:].strip()
+                continue
             if checksum_line is not None:
-                raise QPEPWireFormatError("Duplicate OpenQPEP armor checksum line.")
-            checksum_line = line[1:].strip()
-        elif line:
+                raise QPEPWireFormatError("Unexpected Base64 body line after OpenQPEP armor checksum line.")
+            if len(line) > MAX_ARMOR_BODY_LINE_LEN:
+                raise QPEPWireFormatError(
+                    f"OpenQPEP armor body line exceeds maximum allowed length ({MAX_ARMOR_BODY_LINE_LEN} chars)."
+                )
             b64_chunks.append(line)
 
     if not b64_chunks:
         raise QPEPWireFormatError("Empty OpenQPEP ASCII armor payload.")
 
-    try:
-        raw_frame = base64.b64decode("".join(b64_chunks), validate=True)
-    except Exception as exc:
-        raise QPEPWireFormatError("Corrupted Base64 encoding inside OpenQPEP ASCII armor.") from exc
+    raw_frame = strict_b64decode("".join(b64_chunks))
 
     # Reject ALL legacy pre-release magics (-rc, -pc, -beta) deterministically with QPEPLegacyProtocolError
     if len(raw_frame) >= 6 and raw_frame[:6] in ALL_LEGACY_WIRE_MAGICS:
         raise QPEPLegacyProtocolError(
             "Legacy pre-release (-rc / -pc / -beta) wire format is strictly rejected in "
-            "OpenQPEP Official Release 1.1.0 (zero backwards compatibility). Official Wire Format v5 (\\x89QPE\\x05\\x00) is required."
+            "OpenQPEP Official Release 1.3.0 (zero backwards compatibility). Official Wire Format v5 (\\x89QPE\\x05\\x00) is required."
         )
     if not raw_frame.startswith(WIRE_MAGIC):
         raise QPEPLegacyProtocolError(
-            "Unsupported or legacy wire format. OpenQPEP Official Release 1.1.0 requires Official Wire Format v5 (\\x89QPE\\x05\\x00)."
+            "Unsupported or legacy wire format. OpenQPEP Official Release 1.3.0 requires Official Wire Format v5 (\\x89QPE\\x05\\x00)."
         )
 
-    # Strictly enforce mandatory armor CRC verification in constant time
-    if not checksum_line:
-        raise QPEPMacVerificationError("Missing mandatory OpenQPEP ASCII armor checksum (=CRC).")
-    expected_crc = _compute_armor_crc(raw_frame)
-    if not ct_eq(checksum_line.encode("ascii", errors="ignore"), expected_crc.encode("ascii")):
-        raise QPEPMacVerificationError("OpenQPEP qSponge armor checksum mismatch (corrupted packet).")
+    # Strictly enforce mandatory canonical 8-char Base64 armor CRC verification in constant time
+    _verify_armor_crc_strict(checksum_line, raw_frame)
 
     payload_bytes, _ptype = unpack_wire_frame(raw_frame, begin_label)
     return begin_label, metadata, payload_bytes
@@ -340,9 +387,58 @@ class QPEPKeyRing:
         return self.encrypted_private_bundle is not None
 
 
+_HEX_UPPER_CHARS = frozenset("0123456789ABCDEF")
+_CONFUSABLE_SCRIPTS = frozenset({"LATIN", "CYRILLIC", "GREEK"})
+
+
+def _strict_json_loads(raw: bytes | str) -> Any:
+    """Parses JSON strictly with recursion-depth, node-count, duplicate-key, and NaN/Infinity defenses."""
+    return strict_json_loads(raw)
+
+
+def _classify_confusable_script(ch: str) -> Optional[str]:
+    if not ch.isalpha():
+        return None
+    name = unicodedata.name(ch, "")
+    for script in _CONFUSABLE_SCRIPTS:
+        if name.startswith(script + " ") or (" " + script + " ") in name:
+            return script
+    return None
+
+
+def _validate_identity_field(field_name: str, value: Any, max_len: int, allow_empty: bool = False) -> str:
+    """
+    Strictly validates keyring UID fields against non-string inputs, oversizing, ASCII/Unicode
+    control & bidi-override characters, zero-width spoofing, non-NFC normalization, and
+    mixed-script Unicode homograph spoofing (Latin/Cyrillic/Greek).
+    """
+    if not isinstance(value, str):
+        raise QPEPWireFormatError(f"Keyring '{field_name}' must be a string.")
+    if not allow_empty and not value.strip():
+        raise QPEPWireFormatError(f"Keyring '{field_name}' must not be empty.")
+    if len(value) > max_len:
+        raise QPEPWireFormatError(f"Keyring '{field_name}' exceeds maximum allowed length of {max_len} characters.")
+    if _has_forbidden_control_or_bidi(value):
+        raise QPEPWireFormatError(f"Keyring '{field_name}' contains prohibited control, format, or Bidi-override characters.")
+    if unicodedata.normalize("NFC", value) != value:
+        raise QPEPWireFormatError(f"Keyring '{field_name}' must be in Unicode NFC canonical form.")
+    if field_name == "email" and any(ord(ch) > 127 for ch in value):
+        raise QPEPWireFormatError("Keyring 'email' must contain strictly ASCII printable characters (homograph defense).")
+    scripts_seen = set()
+    for ch in value:
+        sc = _classify_confusable_script(ch)
+        if sc is not None:
+            scripts_seen.add(sc)
+            if len(scripts_seen) > 1:
+                raise QPEPWireFormatError(
+                    f"Keyring '{field_name}' rejected: mixed-script Unicode homograph spoofing detected ({sorted(scripts_seen)})."
+                )
+    return value
+
+
 class CalyxQPEPProtocol:
     """
-    Official Reference Implementation of OpenQPEP by Calyx Labs Inc. (Official Release 1.1.0).
+    Official Reference Implementation of OpenQPEP by Calyx Labs Inc. (Official Release 1.3.0).
     """
 
     @staticmethod
@@ -353,6 +449,9 @@ class CalyxQPEPProtocol:
         qlx_tier: str = "QLX-4096",
         comment: str = "OpenQPEP by Calyx Labs Inc.",
     ) -> QPEPKeyRing:
+        _validate_identity_field("name", name, 256, allow_empty=False)
+        _validate_identity_field("email", email, 320, allow_empty=False)
+        _validate_identity_field("comment", comment, 512, allow_empty=True)
         policy_witness = enforce_passphrase_policy(passphrase)
         requested_suite = qlx_tier
         is_beyond_lwe = requested_suite in BEYOND_LWE_SUITES
@@ -413,24 +512,35 @@ class CalyxQPEPProtocol:
             k_s1, k_s2, k_mac, kdf_v4_params = derive_qpkrf_keys_v4(passphrase, kdf_salt, qlx_tier=qlx_tier)
 
             with SecretBuffer(k_s1) as ks1_buf, SecretBuffer(k_s2) as ks2_buf, SecretBuffer(k_mac) as kmac_buf:
-                mask_stream = qsponge_var(
-                    b"CALYX-QPEP-SK-MASK-v1.0.0|" + kmac_buf.as_bytes() + key_hash.encode("ascii"),
-                    len(qlx_sk_buf),
-                )
-                masked_qlx_sk = bytes(a ^ b for a, b in zip(qlx_sk_buf.as_bytes(), mask_stream))
-
-                priv_payload_obj: Dict[str, Any] = {
-                    "hgc_448_private_b64": _b64e(hgc_sk_buf.as_bytes()),
-                    "qlx_masked_private_b64": _b64e(masked_qlx_sk),
-                    "hgc_sig_private_b64": _b64e(sig_sk_buf.as_bytes()),
-                    "qvs_private_b64": _b64e(qvs_sk_buf.as_bytes()),
-                }
-                if is_beyond_lwe and blwe_priv is not None:
-                    priv_payload_obj["beyond_lwe_private"] = blwe_priv
-
-                with SecretBuffer(json.dumps(priv_payload_obj, separators=(",", ":")).encode("utf-8")) as priv_raw_buf:
-                    aad = f"CALYX-QPEP-PRIVRING-v1.0.0|{suite_id}|{key_hash}".encode("utf-8")
-                    n1, n2, ct_priv = _cc512_encrypt(priv_raw_buf.as_bytes(), ks1_buf.as_bytes(), ks2_buf.as_bytes(), aad)
+                with SecretBuffer(
+                    qsponge_var(
+                        b"CALYX-QPEP-SK-MASK-v1.0.0|" + kmac_buf.as_bytes() + key_hash.encode("ascii"),
+                        len(qlx_sk_buf),
+                    )
+                ) as mask_buf:
+                    masked_qlx_ba = bytearray(len(qlx_sk_buf))
+                    try:
+                        with qlx_sk_buf.view() as qlx_mv, mask_buf.view() as mask_mv:
+                            for idx in range(len(qlx_sk_buf)):
+                                masked_qlx_ba[idx] = qlx_mv[idx] ^ mask_mv[idx]
+                        priv_payload_obj: Dict[str, Any] = {
+                            "hgc_448_private_b64": _b64e(hgc_sk_buf.as_bytes()),
+                            "qlx_masked_private_b64": _b64e(bytes(masked_qlx_ba)),
+                            "hgc_sig_private_b64": _b64e(sig_sk_buf.as_bytes()),
+                            "qvs_private_b64": _b64e(qvs_sk_buf.as_bytes()),
+                        }
+                        if is_beyond_lwe and blwe_priv is not None:
+                            priv_payload_obj["beyond_lwe_private"] = blwe_priv
+                        try:
+                            with SecretBuffer(json.dumps(priv_payload_obj, separators=(",", ":")).encode("utf-8")) as priv_raw_buf:
+                                aad = f"CALYX-QPEP-PRIVRING-v1.0.0|{suite_id}|{key_hash}".encode("utf-8")
+                                n1, n2, ct_priv = _cc512_encrypt(
+                                    priv_raw_buf.as_bytes(), ks1_buf.as_bytes(), ks2_buf.as_bytes(), aad
+                                )
+                        finally:
+                            zeroize_secret_dict(priv_payload_obj)
+                    finally:
+                        zeroize_bytes(masked_qlx_ba)
 
         encrypted_private_bundle = {
             "kdf_version": MANDATORY_KDF_VERSION,
@@ -459,6 +569,36 @@ class CalyxQPEPProtocol:
     @staticmethod
     def verify_public_keyring_self_signature(keyring: QPEPKeyRing) -> bool:
         try:
+            if not isinstance(keyring, QPEPKeyRing) or not isinstance(keyring.public_bundle, dict):
+                return False
+            _validate_identity_field("name", keyring.name, 256, allow_empty=False)
+            _validate_identity_field("email", keyring.email, 320, allow_empty=False)
+            _validate_identity_field("comment", keyring.comment, 512, allow_empty=True)
+            if (
+                not isinstance(keyring.created_at, str)
+                or not keyring.created_at.strip()
+                or len(keyring.created_at) > 64
+                or _has_forbidden_control_or_bidi(keyring.created_at)
+            ):
+                return False
+            if (
+                not isinstance(keyring.key_hash, str)
+                or len(keyring.key_hash) != 64
+                or any(ch not in _HEX_UPPER_CHARS for ch in keyring.key_hash)
+            ):
+                return False
+            if (
+                not isinstance(keyring.integrity_mac, str)
+                or len(keyring.integrity_mac) != 128
+                or any(ch not in _HEX_UPPER_CHARS for ch in keyring.integrity_mac)
+            ):
+                return False
+
+            if keyring.qlx_tier not in QLX_TIERS:
+                return False
+            if keyring.qvs_tier != QLX_TIERS[keyring.qlx_tier]["qvs_tier"]:
+                return False
+
             expected_mac = _compute_keyring_integrity_mac(
                 keyring.key_hash,
                 keyring.created_at,
@@ -466,10 +606,13 @@ class CalyxQPEPProtocol:
                 keyring.email,
                 keyring.public_bundle,
             )
-            if not hmac.compare_digest(keyring.integrity_mac, expected_mac):
+            if not ct_eq_str(keyring.integrity_mac, expected_mac):
                 return False
 
             suite_id = CalyxQPEPProtocol.get_keyring_suite_id(keyring)
+            if suite_id not in QLX_TIERS and suite_id not in BEYOND_LWE_SUITES:
+                return False
+
             hgc_pk_bytes = _b64d(keyring.public_bundle["hgc_448_public_b64"])
             qlx_pk = _b64d(keyring.public_bundle["qlx_public_b64"])
             hgc_sig_pk_bytes = _b64d(keyring.public_bundle["hgc_sig_public_b64"])
@@ -477,8 +620,18 @@ class CalyxQPEPProtocol:
             self_sig_blob = _b64d(keyring.public_bundle["self_signature_b64"])
             blwe_digest = _canonical_blwe_digest(keyring.public_bundle)
 
+            # Strict public-key size, canonical encoding & low-order/small-order rejection
+            if not validate_x448_public_key(hgc_pk_bytes, strict_canonical=True):
+                return False
+            if not validate_ed448_point(hgc_sig_pk_bytes, reject_small_order=True):
+                return False
+            if len(qlx_pk) != QLX_TIERS[keyring.qlx_tier]["pk_bytes"]:
+                return False
+            if len(qvs_pk) != QVS_TIERS[keyring.qvs_tier]["pk_bytes"]:
+                return False
+
             expected_hash = _compute_key_hash(suite_id, hgc_pk_bytes, qlx_pk, hgc_sig_pk_bytes, qvs_pk, blwe_digest)
-            if not hmac.compare_digest(keyring.key_hash, expected_hash):
+            if not ct_eq_str(keyring.key_hash, expected_hash):
                 return False
 
             qvs_tier = keyring.qvs_tier
@@ -496,26 +649,40 @@ class CalyxQPEPProtocol:
                 + qvs_pk
                 + blwe_digest
             )
-            if not ed448_verify(hgc_sig_pk_bytes, sig1, cert_transcript):
+            if not strict_ed448_verify(hgc_sig_pk_bytes, sig1, cert_transcript):
                 return False
             return QVSEngine.verify(qvs_pk, cert_transcript, sig2, tier=qvs_tier)
-        except Exception:
+        except (OpenQPEPError, ValueError, TypeError, KeyError, IndexError, binascii.Error, UnicodeDecodeError):
             return False
 
     @staticmethod
     def unlock_private_keys(keyring: QPEPKeyRing, passphrase: str) -> Dict[str, Any]:
         enforce_passphrase_policy(passphrase)
-        if not keyring.encrypted_private_bundle:
-            raise ValueError("This QPKRF key ring contains only a public key.")
+        if not isinstance(keyring, QPEPKeyRing) or not keyring.encrypted_private_bundle:
+            raise QPEPKeyRingError("This QPKRF key ring contains only a public key.")
 
         priv_enc = keyring.encrypted_private_bundle
-        kdf_salt = _b64d(priv_enc["kdf_salt_b64"])
-        kdf_params = priv_enc.get("kdf_params") or {}
-        kdf_version = int(priv_enc.get("kdf_version") or kdf_params.get("kdf_version") or 0)
+        if not isinstance(priv_enc, dict):
+            raise QPEPWireFormatError("Malformed QPKRF encrypted_private_bundle structure.")
+        try:
+            kdf_salt = _b64d(priv_enc["kdf_salt_b64"])
+        except (KeyError, ValueError, TypeError, binascii.Error) as exc:
+            raise QPEPWireFormatError("Missing or malformed QPKRF kdf_salt_b64.") from exc
+        kdf_params = priv_enc.get("kdf_params")
+        if kdf_params is None:
+            kdf_params = {}
+        if not isinstance(kdf_params, dict):
+            raise QPEPWireFormatError("Malformed QPKRF kdf_params object.")
+        raw_kdf_ver = priv_enc.get("kdf_version")
+        if raw_kdf_ver is None:
+            raw_kdf_ver = kdf_params.get("kdf_version", 0)
+        if isinstance(raw_kdf_ver, bool) or not isinstance(raw_kdf_ver, int):
+            raise QPEPWireFormatError("Invalid QPKRF kdf_version field (must be integer).")
+        kdf_version = raw_kdf_ver
         if kdf_version < MANDATORY_KDF_VERSION:
             raise QPEPLegacyProtocolError(
                 f"Legacy pre-release key ring (kdf_version: {kdf_version} from -rc / -pc / -beta) is strictly rejected "
-                f"in OpenQPEP Official Release 1.1.0 (zero backwards compatibility; mandatory kdf_version: {MANDATORY_KDF_VERSION})."
+                f"in OpenQPEP Official Release 1.3.0 (zero backwards compatibility; mandatory kdf_version: {MANDATORY_KDF_VERSION})."
             )
 
         k_s1, k_s2, k_mac, _ = derive_qpkrf_keys_v4(passphrase, kdf_salt, kdf_params=kdf_params)
@@ -532,27 +699,41 @@ class CalyxQPEPProtocol:
                     n2=_b64d(priv_enc["cc512_n2_b64"]),
                     aad=aad,
                 )
-            except Exception as exc:
-                raise ValueError("Invalid passphrase or tampered QPKRF private key ring.") from exc
+            except (OpenQPEPError, ValueError, TypeError, KeyError, binascii.Error) as exc:
+                raise QPEPMacVerificationError("Invalid passphrase or tampered QPKRF private key ring.") from exc
 
             with SecretBuffer(decrypted_json) as dj_buf:
-                parsed = json.loads(dj_buf.as_bytes().decode("utf-8"))
-                masked_qlx_sk = _b64d(parsed["qlx_masked_private_b64"])
-                mask_stream = qsponge_var(
-                    b"CALYX-QPEP-SK-MASK-v1.0.0|" + kmac_buf.as_bytes() + keyring.key_hash.encode("ascii"),
-                    len(masked_qlx_sk),
-                )
-                qlx_sk = bytes(a ^ b for a, b in zip(masked_qlx_sk, mask_stream))
+                parsed = _strict_json_loads(dj_buf.as_bytes())
+                if not isinstance(parsed, dict):
+                    raise QPEPMacVerificationError("Corrupted QPKRF private bundle JSON structure.")
+                try:
+                    with SecretBuffer(_b64d(parsed["qlx_masked_private_b64"])) as masked_buf:
+                        with SecretBuffer(
+                            qsponge_var(
+                                b"CALYX-QPEP-SK-MASK-v1.0.0|" + kmac_buf.as_bytes() + keyring.key_hash.encode("ascii"),
+                                len(masked_buf),
+                            )
+                        ) as mask_buf:
+                            qlx_sk_ba = bytearray(len(masked_buf))
+                            try:
+                                with masked_buf.view() as m_mv, mask_buf.view() as k_mv:
+                                    for idx in range(len(masked_buf)):
+                                        qlx_sk_ba[idx] = m_mv[idx] ^ k_mv[idx]
+                                qlx_sk = bytes(qlx_sk_ba)
+                            finally:
+                                zeroize_bytes(qlx_sk_ba)
 
-                out_keys: Dict[str, Any] = {
-                    "hgc_448_private": _b64d(parsed["hgc_448_private_b64"]),
-                    "qlx_private": qlx_sk,
-                    "hgc_sig_private": _b64d(parsed["hgc_sig_private_b64"]),
-                    "qvs_private": _b64d(parsed["qvs_private_b64"]),
-                }
-                if "beyond_lwe_private" in parsed:
-                    out_keys["beyond_lwe_private"] = parsed["beyond_lwe_private"]
-                return out_keys
+                    out_keys: Dict[str, Any] = {
+                        "hgc_448_private": _b64d(parsed["hgc_448_private_b64"]),
+                        "qlx_private": qlx_sk,
+                        "hgc_sig_private": _b64d(parsed["hgc_sig_private_b64"]),
+                        "qvs_private": _b64d(parsed["qvs_private_b64"]),
+                    }
+                    if "beyond_lwe_private" in parsed:
+                        out_keys["beyond_lwe_private"] = parsed["beyond_lwe_private"]
+                    return out_keys
+                finally:
+                    parsed.clear()
 
     @staticmethod
     def export_qpkrf(
@@ -564,7 +745,8 @@ class CalyxQPEPProtocol:
         if include_private:
             if not passphrase:
                 raise QPEPPassphrasePolicyError("Exporting a private .qpkrf key ring requires the key's mandatory passphrase.")
-            CalyxQPEPProtocol.unlock_private_keys(keyring, passphrase)
+            verified_priv = CalyxQPEPProtocol.unlock_private_keys(keyring, passphrase)
+            zeroize_secret_dict(verified_priv)
 
         suite_id = CalyxQPEPProtocol.get_keyring_suite_id(keyring)
         ring_type = "PRIVATE_KEY_RING" if include_private else "PUBLIC_KEY_RING"
@@ -635,7 +817,7 @@ class CalyxQPEPProtocol:
         else:
             armored_text = str(armored_or_path)
 
-        label, _, payload_bytes = _armor_unwrap(armored_text)
+        label, armor_meta, payload_bytes = _armor_unwrap(armored_text)
         valid_labels = (
             "CALYX QPKRF PUBLIC KEY RING",
             "CALYX QPKRF PRIVATE KEY RING",
@@ -643,38 +825,71 @@ class CalyxQPEPProtocol:
             "OPENQPEP QPKRF PRIVATE KEY RING",
         )
         if label not in valid_labels:
-            raise ValueError(f"Unexpected QPKRF armor header: {label}")
+            raise QPEPWireFormatError(f"Unexpected QPKRF armor header: {label}")
 
-        envelope = json.loads(payload_bytes.decode("utf-8"))
+        envelope = _strict_json_loads(payload_bytes)
+        if not isinstance(envelope, dict):
+            raise QPEPWireFormatError("QPKRF payload must be a JSON object.")
+
         env_ver = str(envelope.get("version") or "")
         low_ver = env_ver.lower()
         if "-rc" in low_ver or "-pc" in low_ver or "-beta" in low_ver or low_ver.startswith("0."):
             raise QPEPLegacyProtocolError(
-                f"Legacy pre-release .qpkrf key ring ({env_ver}) is strictly rejected in OpenQPEP Official Release 1.1.0 "
+                f"Legacy pre-release .qpkrf key ring ({env_ver}) is strictly rejected in OpenQPEP Official Release 1.3.0 "
                 f"(zero backwards compatibility)."
             )
-        identity = envelope["identity"]
-        pub_b = envelope["public_bundle"]
+        if not ct_eq_str(envelope.get("magic"), "QPKRF-v1.0.0"):
+            raise QPEPWireFormatError("Invalid or missing QPKRF magic identifier.")
+
+        identity = envelope.get("identity")
+        pub_b = envelope.get("public_bundle")
+        if not isinstance(identity, dict) or not isinstance(pub_b, dict):
+            raise QPEPWireFormatError("QPKRF envelope missing required 'identity' or 'public_bundle' objects.")
+
+        # Strict UID validation (anti-homograph, anti-bidi, anti-oversizing)
+        uid_name = _validate_identity_field("name", identity.get("name"), 256, allow_empty=False)
+        uid_email = _validate_identity_field("email", identity.get("email"), 320, allow_empty=False)
+        uid_comment = _validate_identity_field("comment", identity.get("comment", ""), 512, allow_empty=True)
+
+        # Anti-substitution cross-checks between armor headers, envelope metadata, and public_bundle
+        env_key_hash = envelope.get("key_hash")
+        if not isinstance(env_key_hash, str) or len(env_key_hash) != 64:
+            raise QPEPKeyRingError("QPKRF envelope has invalid or missing key_hash.")
+        header_kh = armor_meta.get("Key-Hash")
+        if header_kh is not None and not ct_eq_str(header_kh, env_key_hash):
+            raise QPEPKeyRingError("QPKRF armor Key-Hash header does not match signed envelope key_hash (anti-substitution).")
+
+        env_suite_id = envelope.get("suite_id")
+        pub_suite_id = pub_b.get("suite_id")
+        if env_suite_id is not None and pub_suite_id is not None and not ct_eq_str(env_suite_id, pub_suite_id):
+            raise QPEPKeyRingError("QPKRF envelope suite_id does not match public_bundle suite_id (anti-substitution).")
+
+        ring_type = envelope.get("ring_type")
+        enc_priv = envelope.get("encrypted_private_bundle")
+        if ring_type == "PUBLIC_KEY_RING" and enc_priv is not None:
+            raise QPEPKeyRingError("QPKRF marked PUBLIC_KEY_RING must not contain encrypted_private_bundle.")
+
         keyring = QPEPKeyRing(
-            key_hash=envelope["key_hash"],
+            key_hash=env_key_hash,
             created_at=envelope["created_at"],
-            name=identity["name"],
-            email=identity["email"],
+            name=uid_name,
+            email=uid_email,
             qlx_tier=pub_b.get("qlx_tier", "QLX-4096"),
             qvs_tier=pub_b.get("qvs_tier", "QVS-256"),
-            comment=identity.get("comment", ""),
+            comment=uid_comment,
             public_bundle=pub_b,
-            encrypted_private_bundle=envelope.get("encrypted_private_bundle"),
+            encrypted_private_bundle=enc_priv,
             integrity_mac=envelope["integrity_mac"],
         )
 
         if not CalyxQPEPProtocol.verify_public_keyring_self_signature(keyring):
-            raise ValueError("QPKRF self-certification signature or integrity_mac verification failed.")
+            raise QPEPKeyRingError("QPKRF self-certification signature or integrity_mac verification failed.")
 
         if keyring.has_private_key:
             if not passphrase:
                 raise QPEPPassphrasePolicyError("Importing a private .qpkrf key ring requires its mandatory QPKD-Argon2id passphrase.")
-            CalyxQPEPProtocol.unlock_private_keys(keyring, passphrase)
+            verified_priv = CalyxQPEPProtocol.unlock_private_keys(keyring, passphrase)
+            zeroize_secret_dict(verified_priv)
 
         return keyring
 
@@ -693,8 +908,14 @@ class CalyxQPEPProtocol:
         Emits ZERO cleartext sender/recipient identity headers.
         """
         enforce_passphrase_policy(passphrase)
+        if isinstance(plaintext, bytearray):
+            plaintext = bytes(plaintext)
+        if not isinstance(plaintext, bytes):
+            raise QPEPWireFormatError("Plaintext payload must be bytes or bytearray.")
+        if not isinstance(recipient_keyring, QPEPKeyRing) or not isinstance(encrypting_keyring, QPEPKeyRing):
+            raise QPEPKeyRingError("recipient_keyring and encrypting_keyring must be QPEPKeyRing instances.")
         if not CalyxQPEPProtocol.verify_public_keyring_self_signature(recipient_keyring):
-            raise ValueError("Recipient public key ring self-signature is invalid.")
+            raise QPEPKeyRingError("Recipient public key ring self-signature is invalid.")
 
         embedded_sig = CalyxQPEPProtocol.sign_bytes(plaintext, encrypting_keyring, passphrase)
         norm_fname, file_ext, mime_type = detect_file_extension_and_mime(plaintext, filename)
@@ -724,21 +945,22 @@ class CalyxQPEPProtocol:
 
         eph_hgc_pk_bytes, eph_hgc_sk_bytes = x448_keygen()
         with SecretBuffer(eph_hgc_sk_bytes) as eph_buf:
-            ss_hgc = x448_exchange(eph_buf.as_bytes(), recip_hgc_pk_bytes)
-        ct_qlx, ss_qlx = QLXEngine.encaps(recip_qlx_pk_bytes, tier=qlx_tier)
+            ss_hgc_raw = x448_exchange(eph_buf.as_bytes(), recip_hgc_pk_bytes)
+        ct_qlx, ss_qlx_raw = QLXEngine.encaps(recip_qlx_pk_bytes, tier=qlx_tier)
 
-        with SecretBuffer(
-            qsponge_var(
+        with SecretBuffer(ss_hgc_raw) as ss_hgc_buf, SecretBuffer(ss_qlx_raw) as ss_qlx_buf:
+            ss_hybrid_raw = qsponge_var(
                 b"CALYX-QPEP-KEM-v1.0.0|"
-                + ss_qlx
-                + ss_hgc
+                + ss_qlx_buf.as_bytes()
+                + ss_hgc_buf.as_bytes()
                 + ct_qlx
                 + eph_hgc_pk_bytes
                 + recip_qlx_pk_bytes
                 + recip_hgc_pk_bytes,
                 64,
             )
-        ) as ss_hybrid_buf:
+
+        with SecretBuffer(ss_hybrid_raw) as ss_hybrid_buf, SecretBuffer(serialized_inner) as inner_buf:
             pkt_salt = os.urandom(32)
             hkdf = HKDF(
                 algorithm=hashes.SHA3_512(),
@@ -747,29 +969,32 @@ class CalyxQPEPProtocol:
                 info=b"CALYX-QPEP-CC512-SUBKEYS-v1.0.0|" + recipient_keyring.key_hash.encode("ascii"),
             )
             with SecretBuffer(hkdf.derive(ss_hybrid_buf.as_bytes())) as okm_buf:
-                okm = okm_buf.as_bytes()
-                k_s1, k_s2, k_transcript_mac = okm[:32], okm[32:64], okm[64:128]
+                with okm_buf.view() as okm_mv:
+                    k_s1 = bytes(okm_mv[:32])
+                    k_s2 = bytes(okm_mv[32:64])
+                    k_transcript_mac = bytes(okm_mv[64:128])
 
                 chunks_out = []
-                total_len = len(serialized_inner)
+                total_len = len(inner_buf)
                 offset = 0
                 chunk_idx = 0
-                while offset < total_len or (total_len == 0 and chunk_idx == 0):
-                    piece = serialized_inner[offset : offset + CHUNK_SIZE]
-                    offset += len(piece)
-                    is_final = 1 if offset >= total_len else 0
-                    aad = f"CALYX-QPEP-CC512-v1.0.0|recip={recipient_keyring.key_hash}|idx={chunk_idx}|final={is_final}".encode("utf-8")
-                    n1, n2, ct_chunk = _cc512_encrypt(piece, k_s1, k_s2, aad)
-                    chunks_out.append({
-                        "idx": chunk_idx,
-                        "final": is_final,
-                        "cc512_n1_b64": _b64e(n1),
-                        "cc512_n2_b64": _b64e(n2),
-                        "ct_b64": _b64e(ct_chunk),
-                    })
-                    chunk_idx += 1
-                    if total_len == 0:
-                        break
+                with inner_buf.view() as inner_mv:
+                    while offset < total_len or (total_len == 0 and chunk_idx == 0):
+                        piece = bytes(inner_mv[offset : offset + CHUNK_SIZE])
+                        offset += len(piece)
+                        is_final = 1 if offset >= total_len else 0
+                        aad = f"CALYX-QPEP-CC512-v1.0.0|recip={recipient_keyring.key_hash}|idx={chunk_idx}|final={is_final}".encode("utf-8")
+                        n1, n2, ct_chunk = _cc512_encrypt(piece, k_s1, k_s2, aad)
+                        chunks_out.append({
+                            "idx": chunk_idx,
+                            "final": is_final,
+                            "cc512_n1_b64": _b64e(n1),
+                            "cc512_n2_b64": _b64e(n2),
+                            "ct_b64": _b64e(ct_chunk),
+                        })
+                        chunk_idx += 1
+                        if total_len == 0:
+                            break
 
                 transcript_bytes = json.dumps(chunks_out, sort_keys=True, separators=(",", ":")).encode("utf-8")
                 transcript_tag = hmac.new(
@@ -808,136 +1033,158 @@ class CalyxQPEPProtocol:
     ) -> Tuple[bytes, Dict[str, Any]]:
         enforce_passphrase_policy(passphrase)
         priv_keys = CalyxQPEPProtocol.unlock_private_keys(recipient_private_keyring, passphrase)
+        try:
+            # Unified authenticated Beyond-LWE dispatch
+            rec_suite = CalyxQPEPProtocol.get_keyring_suite_id(recipient_private_keyring)
+            if rec_suite in BEYOND_LWE_SUITES and "-----BEGIN CALYX QPEP ENCRYPTED PACKET-----" not in armored_packet:
+                raw_blwe = CalyxQPEPProtocol.decrypt_beyond_lwe_packet(armored_packet, recipient_private_keyring, passphrase)
+                prefix = b"QPEP-BLWE-ENV-v1.0.0|"
+                if raw_blwe.startswith(prefix):
+                    inner_envelope = _strict_json_loads(raw_blwe[len(prefix) :])
+                    if not isinstance(inner_envelope, dict):
+                        raise QPEPWireFormatError("Malformed Beyond-LWE inner envelope JSON structure.")
+                    raw_data = _b64d(inner_envelope["data_b64"])
+                    plaintext = _safe_zlib_decompress(raw_data) if inner_envelope.get("compressed") else raw_data
+                    actual_hash = qsponge_512(plaintext).hex().upper()
+                    if not hmac.compare_digest(actual_hash, inner_envelope["plaintext_qsponge_512"]):
+                        raise ValueError("Plaintext qSponge-512 integrity check failed.")
 
-        # Unified authenticated Beyond-LWE dispatch
-        rec_suite = CalyxQPEPProtocol.get_keyring_suite_id(recipient_private_keyring)
-        if rec_suite in BEYOND_LWE_SUITES and "-----BEGIN CALYX QPEP ENCRYPTED PACKET-----" not in armored_packet:
-            raw_blwe = CalyxQPEPProtocol.decrypt_beyond_lwe_packet(armored_packet, recipient_private_keyring, passphrase)
-            prefix = b"QPEP-BLWE-ENV-v1.0.0|"
-            if raw_blwe.startswith(prefix):
-                inner_envelope = json.loads(raw_blwe[len(prefix) :].decode("utf-8"))
-                raw_data = _b64d(inner_envelope["data_b64"])
-                plaintext = _safe_zlib_decompress(raw_data) if inner_envelope.get("compressed") else raw_data
-                actual_hash = qsponge_512(plaintext).hex().upper()
-                if not hmac.compare_digest(actual_hash, inner_envelope["plaintext_qsponge_512"]):
-                    raise ValueError("Plaintext qSponge-512 integrity check failed.")
-
-                effective_sender = sender_public_keyring
-                if effective_sender is None and inner_envelope.get("encrypting_key_hash") == recipient_private_keyring.key_hash:
-                    effective_sender = recipient_private_keyring
-                sig_verified = None
-                if "embedded_signature" in inner_envelope and effective_sender is not None:
-                    sig_verified, _, _ = CalyxQPEPProtocol.verify_signature(
-                        inner_envelope["embedded_signature"], signer_public_keyring=effective_sender
-                    )
-                norm_fname, file_ext, mime_type = detect_file_extension_and_mime(plaintext, inner_envelope.get("filename"))
-                return plaintext, {
+                    effective_sender = sender_public_keyring
+                    if effective_sender is None and inner_envelope.get("encrypting_key_hash") == recipient_private_keyring.key_hash:
+                        effective_sender = recipient_private_keyring
+                    sig_verified = None
+                    if "embedded_signature" in inner_envelope and effective_sender is not None:
+                        sig_verified, _, _ = CalyxQPEPProtocol.verify_signature(
+                            inner_envelope["embedded_signature"], signer_public_keyring=effective_sender
+                        )
+                    norm_fname, file_ext, mime_type = detect_file_extension_and_mime(plaintext, inner_envelope.get("filename"))
+                    return plaintext, {
+                        "suite_id": rec_suite,
+                        "beyond_lwe": True,
+                        "qlx_tier": recipient_private_keyring.qlx_tier,
+                        "qvs_tier": recipient_private_keyring.qvs_tier,
+                        "filename": norm_fname,
+                        "file_extension": inner_envelope.get("file_extension") or file_ext,
+                        "mime_type": inner_envelope.get("mime_type") or mime_type,
+                        "timestamp": inner_envelope.get("timestamp"),
+                        "plaintext_qsponge_512": actual_hash,
+                        "plaintext_size": inner_envelope.get("plaintext_size"),
+                        "encrypting_key_hash": inner_envelope.get("encrypting_key_hash"),
+                        "signature_verified": sig_verified,
+                        "sender_verified": bool(sig_verified) if sig_verified is not None else False,
+                    }
+                # Direct low-level Beyond-LWE packet (from encrypt_beyond_lwe_packet)
+                actual_hash = qsponge_512(raw_blwe).hex().upper()
+                return raw_blwe, {
                     "suite_id": rec_suite,
                     "beyond_lwe": True,
-                    "qlx_tier": recipient_private_keyring.qlx_tier,
-                    "qvs_tier": recipient_private_keyring.qvs_tier,
-                    "filename": norm_fname,
-                    "file_extension": inner_envelope.get("file_extension") or file_ext,
-                    "mime_type": inner_envelope.get("mime_type") or mime_type,
-                    "timestamp": inner_envelope.get("timestamp"),
                     "plaintext_qsponge_512": actual_hash,
-                    "plaintext_size": inner_envelope.get("plaintext_size"),
-                    "encrypting_key_hash": inner_envelope.get("encrypting_key_hash"),
-                    "signature_verified": sig_verified,
-                    "sender_verified": bool(sig_verified) if sig_verified is not None else False,
+                    "plaintext_size": len(raw_blwe),
+                    "signature_verified": None,
+                    "sender_verified": False,
                 }
-            # Direct low-level Beyond-LWE packet (from encrypt_beyond_lwe_packet)
-            actual_hash = qsponge_512(raw_blwe).hex().upper()
-            return raw_blwe, {
-                "suite_id": rec_suite,
-                "beyond_lwe": True,
-                "plaintext_qsponge_512": actual_hash,
-                "plaintext_size": len(raw_blwe),
-                "signature_verified": None,
-                "sender_verified": False,
-            }
 
-        _, _, payload_bytes = _armor_unwrap(armored_packet, expected_label="CALYX QPEP ENCRYPTED PACKET")
-        packet_obj = json.loads(payload_bytes.decode("utf-8"))
+            _, _, payload_bytes = _armor_unwrap(armored_packet, expected_label="CALYX QPEP ENCRYPTED PACKET")
+            packet_obj = _strict_json_loads(payload_bytes)
+            if not isinstance(packet_obj, dict):
+                raise QPEPWireFormatError("OpenQPEP packet payload must be a JSON object.")
 
-        if packet_obj.get("recipient_key_hash") != recipient_private_keyring.key_hash:
-            raise ValueError("Packet is addressed to a different Key Hash.")
+            if not ct_eq_str(packet_obj.get("recipient_key_hash"), recipient_private_keyring.key_hash):
+                raise QPEPKeyRingError("Packet is addressed to a different Key Hash.")
 
-        qlx_tier = recipient_private_keyring.qlx_tier
-        recip_hgc_pk_bytes = _b64d(recipient_private_keyring.public_bundle["hgc_448_public_b64"])
-        recip_qlx_pk_bytes = _b64d(recipient_private_keyring.public_bundle["qlx_public_b64"])
+            qlx_tier = recipient_private_keyring.qlx_tier
+            recip_hgc_pk_bytes = _b64d(recipient_private_keyring.public_bundle["hgc_448_public_b64"])
+            recip_qlx_pk_bytes = _b64d(recipient_private_keyring.public_bundle["qlx_public_b64"])
 
-        eph_hgc_pk_bytes = _b64d(packet_obj["ephemeral_hgc_448_pk_b64"])
-        ct_qlx = _b64d(packet_obj["qlx_ct_b64"])
+            eph_hgc_pk_bytes = _b64d(packet_obj["ephemeral_hgc_448_pk_b64"])
+            ct_qlx = _b64d(packet_obj["qlx_ct_b64"])
 
-        with SecretBuffer(priv_keys["hgc_448_private"]) as hgc_sk_buf, SecretBuffer(priv_keys["qlx_private"]) as qlx_sk_buf:
-            ss_hgc = x448_exchange(hgc_sk_buf.as_bytes(), eph_hgc_pk_bytes)
-            ss_qlx = QLXEngine.decaps(qlx_sk_buf.as_bytes(), ct_qlx, tier=qlx_tier)
+            with SecretBuffer(priv_keys["hgc_448_private"]) as hgc_sk_buf, SecretBuffer(priv_keys["qlx_private"]) as qlx_sk_buf:
+                ss_hgc_raw = x448_exchange(hgc_sk_buf.as_bytes(), eph_hgc_pk_bytes)
+                ss_qlx_raw = QLXEngine.decaps(qlx_sk_buf.as_bytes(), ct_qlx, tier=qlx_tier)
 
-        with SecretBuffer(
-            qsponge_var(
-                b"CALYX-QPEP-KEM-v1.0.0|"
-                + ss_qlx
-                + ss_hgc
-                + ct_qlx
-                + eph_hgc_pk_bytes
-                + recip_qlx_pk_bytes
-                + recip_hgc_pk_bytes,
-                64,
-            )
-        ) as ss_hybrid_buf:
-            pkt_salt = _b64d(packet_obj["pkt_salt_b64"])
-            hkdf = HKDF(
-                algorithm=hashes.SHA3_512(),
-                length=128,
-                salt=pkt_salt,
-                info=b"CALYX-QPEP-CC512-SUBKEYS-v1.0.0|" + recipient_private_keyring.key_hash.encode("ascii"),
-            )
-            with SecretBuffer(hkdf.derive(ss_hybrid_buf.as_bytes())) as okm_buf:
-                okm = okm_buf.as_bytes()
-                k_s1, k_s2, k_transcript_mac = okm[:32], okm[32:64], okm[64:128]
+            with SecretBuffer(ss_hgc_raw) as ss_hgc_buf, SecretBuffer(ss_qlx_raw) as ss_qlx_buf:
+                ss_hybrid_raw = qsponge_var(
+                    b"CALYX-QPEP-KEM-v1.0.0|"
+                    + ss_qlx_buf.as_bytes()
+                    + ss_hgc_buf.as_bytes()
+                    + ct_qlx
+                    + eph_hgc_pk_bytes
+                    + recip_qlx_pk_bytes
+                    + recip_hgc_pk_bytes,
+                    64,
+                )
 
-                chunks = packet_obj.get("chunks", [])
-                if not chunks:
-                    raise QPEPWireFormatError("Malformed OpenQPEP packet: empty chunk list.")
-                if chunks[-1].get("final") != 1 or any(ch.get("final") != 0 for ch in chunks[:-1]):
-                    raise ValueError("Stream truncation or invalid final frame flag detected.")
-
-                transcript_bytes = json.dumps(chunks, sort_keys=True, separators=(",", ":")).encode("utf-8")
-                expected_tag = hmac.new(
-                    k_transcript_mac,
-                    b"CALYX-QPEP-TRANSCRIPT-v1.0.0|" + transcript_bytes,
-                    hashlib.sha3_512,
-                ).hexdigest().upper()
-                if not hmac.compare_digest(expected_tag, packet_obj["transcript_qsponge_512"]):
-                    raise ValueError("Packet transcript qSponge-512 verification failed.")
-
-                reassembled = bytearray()
-                for expected_idx, ch in enumerate(chunks):
-                    if ch["idx"] != expected_idx:
-                        raise ValueError("Chunk sequence tampering detected.")
-                    is_final = ch["final"]
-                    aad = f"CALYX-QPEP-CC512-v1.0.0|recip={recipient_private_keyring.key_hash}|idx={expected_idx}|final={is_final}".encode("utf-8")
-                    pt_piece = _cc512_decrypt(
-                        outer_ct=_b64d(ch["ct_b64"]),
-                        k_s1=k_s1,
-                        k_s2=k_s2,
-                        n1=_b64d(ch["cc512_n1_b64"]),
-                        n2=_b64d(ch["cc512_n2_b64"]),
-                        aad=aad,
+            reassembled = bytearray()
+            try:
+                with SecretBuffer(ss_hybrid_raw) as ss_hybrid_buf:
+                    pkt_salt = _b64d(packet_obj["pkt_salt_b64"])
+                    hkdf = HKDF(
+                        algorithm=hashes.SHA3_512(),
+                        length=128,
+                        salt=pkt_salt,
+                        info=b"CALYX-QPEP-CC512-SUBKEYS-v1.0.0|" + recipient_private_keyring.key_hash.encode("ascii"),
                     )
-                    reassembled.extend(pt_piece)
+                    with SecretBuffer(hkdf.derive(ss_hybrid_buf.as_bytes())) as okm_buf:
+                        with okm_buf.view() as okm_mv:
+                            k_s1 = bytes(okm_mv[:32])
+                            k_s2 = bytes(okm_mv[32:64])
+                            k_transcript_mac = bytes(okm_mv[64:128])
 
-        inner_envelope = json.loads(bytes(reassembled).decode("utf-8"))
+                        chunks = packet_obj.get("chunks", [])
+                        if not isinstance(chunks, list) or not chunks:
+                            raise QPEPWireFormatError("Malformed OpenQPEP packet: missing or empty chunk list.")
+                        if len(chunks) > MAX_PACKET_CHUNKS:
+                            raise QPEPWireFormatError(
+                                f"OpenQPEP packet chunk count ({len(chunks)}) exceeds maximum allowed ({MAX_PACKET_CHUNKS})."
+                            )
+                        if any(not isinstance(ch, dict) for ch in chunks):
+                            raise QPEPWireFormatError("Malformed OpenQPEP packet: non-object chunk entry.")
+                        if chunks[-1].get("final") != 1 or any(ch.get("final") != 0 for ch in chunks[:-1]):
+                            raise QPEPTruncationError("Stream truncation or invalid final frame flag detected.")
+
+                        transcript_bytes = json.dumps(chunks, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                        expected_tag = hmac.new(
+                            k_transcript_mac,
+                            b"CALYX-QPEP-TRANSCRIPT-v1.0.0|" + transcript_bytes,
+                            hashlib.sha3_512,
+                        ).hexdigest().upper()
+                        if not hmac.compare_digest(expected_tag, packet_obj["transcript_qsponge_512"]):
+                            raise QPEPMacVerificationError("Packet transcript qSponge-512 verification failed.")
+
+                        for expected_idx, ch in enumerate(chunks):
+                            if ch["idx"] != expected_idx:
+                                raise QPEPTruncationError("Chunk sequence tampering detected.")
+                            is_final = ch["final"]
+                            aad = f"CALYX-QPEP-CC512-v1.0.0|recip={recipient_private_keyring.key_hash}|idx={expected_idx}|final={is_final}".encode("utf-8")
+                            pt_piece = _cc512_decrypt(
+                                outer_ct=_b64d(ch["ct_b64"]),
+                                k_s1=k_s1,
+                                k_s2=k_s2,
+                                n1=_b64d(ch["cc512_n1_b64"]),
+                                n2=_b64d(ch["cc512_n2_b64"]),
+                                aad=aad,
+                            )
+                            if len(reassembled) + len(pt_piece) > MAX_WIRE_FRAME_BYTES:
+                                raise QPEPWireFormatError("Reassembled OpenQPEP packet exceeds maximum allowed size.")
+                            reassembled.extend(pt_piece)
+
+                inner_envelope = _strict_json_loads(bytes(reassembled))
+                if not isinstance(inner_envelope, dict):
+                    raise QPEPWireFormatError("Malformed decrypted OpenQPEP inner envelope JSON structure.")
+            finally:
+                zeroize_bytes(reassembled)
+        finally:
+            zeroize_secret_dict(priv_keys)
         raw_data = _b64d(inner_envelope["data_b64"])
         plaintext = _safe_zlib_decompress(raw_data) if inner_envelope.get("compressed") else raw_data
 
         actual_hash = qsponge_512(plaintext).hex().upper()
-        if not hmac.compare_digest(actual_hash, inner_envelope["plaintext_qsponge_512"]):
-            raise ValueError("Plaintext qSponge-512 integrity check failed.")
+        if not ct_eq_str(actual_hash, inner_envelope.get("plaintext_qsponge_512")):
+            raise QPEPMacVerificationError("Plaintext qSponge-512 integrity check failed.")
 
         effective_sender = sender_public_keyring
-        if effective_sender is None and inner_envelope.get("encrypting_key_hash") == recipient_private_keyring.key_hash:
+        if effective_sender is None and ct_eq_str(inner_envelope.get("encrypting_key_hash"), recipient_private_keyring.key_hash):
             effective_sender = recipient_private_keyring
 
         sig_verified = None
@@ -1049,21 +1296,30 @@ class CalyxQPEPProtocol:
         Detached signatures are prohibited in OpenQPEP.
         """
         enforce_passphrase_policy(passphrase)
+        if isinstance(data, bytearray):
+            data = bytes(data)
+        if not isinstance(data, bytes):
+            raise QPEPWireFormatError("Signature payload data must be bytes or bytearray.")
+        if not isinstance(signer_private_keyring, QPEPKeyRing):
+            raise QPEPKeyRingError("signer_private_keyring must be a QPEPKeyRing instance.")
         s_suite = CalyxQPEPProtocol.get_keyring_suite_id(signer_private_keyring)
         if s_suite in BEYOND_LWE_SUITES and signer_private_keyring.public_bundle.get("beyond_lwe_public"):
             return CalyxQPEPProtocol.sign_beyond_lwe_bytes(data, signer_private_keyring, passphrase)
 
         priv_keys = CalyxQPEPProtocol.unlock_private_keys(signer_private_keyring, passphrase)
-        qvs_pk = _b64d(signer_private_keyring.public_bundle["qvs_public_b64"])
-        qvs_tier = signer_private_keyring.qvs_tier
+        try:
+            qvs_pk = _b64d(signer_private_keyring.public_bundle["qvs_public_b64"])
+            qvs_tier = signer_private_keyring.qvs_tier
 
-        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        msg_digest = qsponge_512(data).hex().upper()
-        transcript = f"CALYX-QPEP-ATTACHED-SIG-v1.0.0|{signer_private_keyring.key_hash}|{timestamp}|{msg_digest}".encode("utf-8")
+            timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            msg_digest = qsponge_512(data).hex().upper()
+            transcript = f"CALYX-QPEP-ATTACHED-SIG-v1.0.0|{signer_private_keyring.key_hash}|{timestamp}|{msg_digest}".encode("utf-8")
 
-        with SecretBuffer(priv_keys["hgc_sig_private"]) as ed_buf, SecretBuffer(priv_keys["qvs_private"]) as qvs_buf:
-            sig1 = ed448_sign(ed_buf.as_bytes(), transcript)
-            sig2 = QVSEngine.sign(qvs_buf.as_bytes(), qvs_pk, transcript, tier=qvs_tier)
+            with SecretBuffer(priv_keys["hgc_sig_private"]) as ed_buf, SecretBuffer(priv_keys["qvs_private"]) as qvs_buf:
+                sig1 = ed448_sign(ed_buf.as_bytes(), transcript)
+                sig2 = QVSEngine.sign(qvs_buf.as_bytes(), qvs_pk, transcript, tier=qvs_tier)
+        finally:
+            zeroize_secret_dict(priv_keys)
 
         sig_obj = {
             "magic": "QPSIG-ATTACHED-v1.0.0",
@@ -1124,13 +1380,15 @@ class CalyxQPEPProtocol:
             _, _, payload_bytes = _armor_unwrap(
                 armored_attached_signature, expected_label="CALYX QPEP ATTACHED SIGNATURE"
             )
-            sig_obj = json.loads(payload_bytes.decode("utf-8"))
+            sig_obj = _strict_json_loads(payload_bytes)
+            if not isinstance(sig_obj, dict):
+                raise QPEPWireFormatError("OpenQPEP attached signature payload must be a JSON object.")
             if "attached_message_b64" not in sig_obj:
-                raise ValueError("Detached signatures are prohibited in OpenQPEP; message must be attached.")
+                raise QPEPWireFormatError("Detached signatures are prohibited in OpenQPEP; message must be attached.")
 
             extracted_data = _b64d(sig_obj["attached_message_b64"])
             actual_digest = qsponge_512(extracted_data).hex().upper()
-            if not hmac.compare_digest(actual_digest, sig_obj.get("message_qsponge_512", "")):
+            if not ct_eq_str(actual_digest, sig_obj.get("message_qsponge_512", "")):
                 return False, None, None
 
             target_hash = sig_obj.get("signer_key_hash")
@@ -1138,17 +1396,17 @@ class CalyxQPEPProtocol:
             if signer_public_keyring is not None:
                 candidates = [signer_public_keyring]
             elif keyring_pool is not None:
-                candidates = [kr for kr in keyring_pool if kr.key_hash == target_hash] or list(keyring_pool)
+                candidates = [kr for kr in keyring_pool if ct_eq_str(kr.key_hash, target_hash)] or list(keyring_pool)
 
             for candidate in candidates:
-                if candidate.key_hash != target_hash:
+                if not ct_eq_str(candidate.key_hash, target_hash):
                     continue
                 if not CalyxQPEPProtocol.verify_public_keyring_self_signature(candidate):
                     continue
                 transcript = (
                     f"CALYX-QPEP-ATTACHED-SIG-v1.0.0|{candidate.key_hash}|{sig_obj['timestamp']}|{actual_digest}".encode("utf-8")
                 )
-                ed_ok = ed448_verify(
+                ed_ok = strict_ed448_verify(
                     _b64d(candidate.public_bundle["hgc_sig_public_b64"]),
                     _b64d(sig_obj["hgc_signature_b64"]),
                     transcript,
@@ -1159,7 +1417,7 @@ class CalyxQPEPProtocol:
                 if QVSEngine.verify(qvs_pk, transcript, _b64d(sig_obj["qvs_signature_b64"]), tier=candidate.qvs_tier):
                     return True, extracted_data, candidate
             return False, None, None
-        except Exception:
+        except (OpenQPEPError, ValueError, TypeError, KeyError, IndexError, binascii.Error, json.JSONDecodeError, UnicodeDecodeError):
             return False, None, None
 
     @staticmethod
@@ -1222,10 +1480,13 @@ class CalyxQPEPProtocol:
         """Unlocks the recipient .qpkrf private key ring via QPKD-Argon2id (kdf_version: 4) and decrypts Beyond-LWE packet."""
         suite_id = OpenQPEPProtocol.get_keyring_suite_id(recipient_keyring)
         priv = OpenQPEPProtocol.unlock_private_keys(recipient_keyring, passphrase)
-        blwe_priv = priv.get("beyond_lwe_private")
-        if suite_id not in BEYOND_LWE_SUITES or not blwe_priv:
-            raise ValueError(f"Key ring {recipient_keyring.key_hash[:12]} lacks Beyond-LWE private key material.")
-        return decrypt_beyond_lwe(suite_id, armored_packet, blwe_priv)
+        try:
+            blwe_priv = priv.get("beyond_lwe_private")
+            if suite_id not in BEYOND_LWE_SUITES or not blwe_priv:
+                raise ValueError(f"Key ring {recipient_keyring.key_hash[:12]} lacks Beyond-LWE private key material.")
+            return decrypt_beyond_lwe(suite_id, armored_packet, blwe_priv)
+        finally:
+            zeroize_secret_dict(priv)
 
     @staticmethod
     def sign_beyond_lwe_bytes(data: bytes, signer_private_keyring: QPEPKeyRing, passphrase: str) -> str:
@@ -1233,10 +1494,13 @@ class CalyxQPEPProtocol:
         suite_id = OpenQPEPProtocol.get_keyring_suite_id(signer_private_keyring)
         blwe_pub = signer_private_keyring.public_bundle.get("beyond_lwe_public")
         priv = OpenQPEPProtocol.unlock_private_keys(signer_private_keyring, passphrase)
-        blwe_priv = priv.get("beyond_lwe_private")
-        if suite_id not in BEYOND_LWE_SUITES or not blwe_pub or not blwe_priv:
-            raise ValueError(f"Key ring {signer_private_keyring.key_hash[:12]} lacks Beyond-LWE signing material.")
-        return sign_beyond_lwe(suite_id, data, blwe_pub, blwe_priv)
+        try:
+            blwe_priv = priv.get("beyond_lwe_private")
+            if suite_id not in BEYOND_LWE_SUITES or not blwe_pub or not blwe_priv:
+                raise ValueError(f"Key ring {signer_private_keyring.key_hash[:12]} lacks Beyond-LWE signing material.")
+            return sign_beyond_lwe(suite_id, data, blwe_pub, blwe_priv)
+        finally:
+            zeroize_secret_dict(priv)
 
     @staticmethod
     def verify_beyond_lwe_signature(armored_sig: str, signer_public_keyring: QPEPKeyRing) -> Tuple[bool, bytes]:

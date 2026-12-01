@@ -1,11 +1,11 @@
-0ƒÜæ	*†H†÷ ƒÜÖ0ƒÜÑ10	`†He0ƒÖ/	*†H†÷ ƒÖƒÖ<?xml version="1.0" encoding="UTF-8"?>
+0ƒİ«	*†H†÷ ƒİ›0ƒİ–10	`†He0ƒÖ/	*†H†÷ ƒÖƒÖ<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>ConsentText</key>
 	<dict>
 		<key>default</key>
-		<string>Calyx Encrypted Email â€” Official Release 1.1.0 (OpenQPEP/1.1.0) by Calyx Labs Inc. Installs the zero-knowledge post-quantum encrypted @calyxmail.org WebClip (Wire Format v5, CMT-4 Key-Committing CC-512 AEAD, QPKD-Argon2id kdf_version 4, and all 10 post-quantum suites) on your iOS or iPadOS home screen.</string>
+		<string>Calyx Encrypted Email â€” Official Release 1.0.0 (OpenQPEP/1.0.0) by Calyx Labs Inc. Installs the zero-knowledge post-quantum encrypted @calyxmail.org WebClip (Wire Format v5, CMT-4 Key-Committing CC-512 AEAD, QPKD-Argon2id kdf_version 4, and all 10 post-quantum suites) on your iOS or iPadOS home screen.</string>
 	</dict>
 	<key>PayloadContent</key>
 	<array>
@@ -1536,9 +1536,9 @@ Sfl/XRLe2YYMbMcAAAAASUVORK5CYII=
 			<key>Label</key>
 			<string>Calyx Mail</string>
 			<key>PayloadDescription</key>
-			<string>Configures Calyx Encrypted Email Official Release 1.1.0 (OpenQPEP/1.1.0) Full-Screen App</string>
+			<string>Configures Calyx Encrypted Email Official Release 1.0.0 (OpenQPEP/1.0.0) Full-Screen App</string>
 			<key>PayloadDisplayName</key>
-			<string>Calyx Encrypted Email (Official Release 1.1.0)</string>
+			<string>Calyx Encrypted Email (Official Release 1.0.0)</string>
 			<key>PayloadIdentifier</key>
 			<string>org.calyxlabsinc.mail.webclip.v1</string>
 			<key>PayloadOrganization</key>
@@ -1556,9 +1556,9 @@ Sfl/XRLe2YYMbMcAAAAASUVORK5CYII=
 		</dict>
 	</array>
 	<key>PayloadDescription</key>
-	<string>Official iOS &amp; iPadOS Application Profile for Calyx Encrypted Email (Official Release 1.1.0 â€” OpenQPEP/1.1.0 Wire Format v5). Digitally signed by Calyx Labs Inc.</string>
+	<string>Official iOS &amp; iPadOS Application Profile for Calyx Encrypted Email (Official Release 1.0.0 â€” OpenQPEP/1.0.0 Wire Format v5). Digitally signed by Calyx Labs Inc.</string>
 	<key>PayloadDisplayName</key>
-	<string>Calyx Encrypted Email (v1.1.0)</string>
+	<string>Calyx Encrypted Email (v1.0.0)</string>
 	<key>PayloadIdentifier</key>
 	<string>org.calyxlabsinc.mail.profile.v1</string>
 	<key>PayloadOrganization</key>
@@ -1573,15 +1573,11 @@ Sfl/XRLe2YYMbMcAAAAASUVORK5CYII=
 	<integer>1</integer>
 </dict>
 </plist>
- ‚Â0‚¾0‚¦ <ş¬lÏ[Ó·¤ˆG3½	A›~¹0	*†H†÷ 0—10	UUS10	UOH10U	Cleveland10U4410510U
-Calyx Labs Inc.10UEngineering1'0%UTristen Martinez (aka Calyxia)0 250101000000Z20550101000000Z0—10	UUS10	UOH10U	Cleveland10U4410510U
-Calyx Labs Inc.10UEngineering1'0%UTristen Martinez (aka Calyxia)0‚"0	*†H†÷ ‚ 0‚
-‚ Ì®¢q¦`$­ëuN +(ñKï	¢9ÚŒJ¦¨ÁT8ï+N£Cü×Ş³ë§œ=]+á Nşo$± ˆŒ"çûr¹—ùwi±°Ñ—æM†Áì¨†éÍVv´ÚØ‚es…í ç¦´ËtÎù7…çunEGÃcNc4RùÃ‰‹5Š'…¶gWŸ“H˜Í
-,ŒN[zh´eÎ²ˆéæa‡Ø	‡9÷nCÑîT‹ı£ pâê¨uÁíJ^Úw]µ‡áZ5¬èÜã«×3)èÊ´ÿs³iâûŠèÛ€EPÚè
-ˆõ=
-e™ĞËÏs|"Ÿô°ì£ÀoºŠÓ 0	*†H†÷ ‚ ·é< `œ8¦\¡ó~µÅÃ?™¬‚Y4&œõFÛïÁuY)ëhŸV"?ß“äØPëRùLºè½(£Ë¾ ô[DG†¿i­G²^âjŠĞKí§Åì•ĞMAÌ²;@Iƒ¡ˆUÍÂ™£’şœ™äZ	Zä¥—ˆ
-x#êIvÆ¿“R.)iï1şD€Äá¢''˜mÿ'À3ÏHÈÊ<ô±—]ÑÙcÛƒôıá*úåÔV‚»˜K]«Ê†æğr§ˆ§ã¨³èª1Òm D|_ÏFùûO°Fºä²jÓØÛùîÃÜÉq­5‹¼cÍÕm9<Û4İÒß¦øĞîß1‚Á0‚½0°0—10	UUS10	UOH10U	Cleveland10U4410510U
-Calyx Labs Inc.10UEngineering1'0%UTristen Martinez (aka Calyxia)<ş¬lÏ[Ó·¤ˆG3½	A›~¹0	`†He ä0	*†H†÷	1	*†H†÷0	*†H†÷	1261123155225Z0/	*†H†÷	1" Çïª~Îæ`Ú2éÏ7ğAù´×ò%ïá]ÚÍ'ï]€0y	*†H†÷	1l0j0	`†He*0	`†He0	`†He0
-*†H†÷0*†H†÷ €0*†H†÷@0+0*†H†÷(0	*†H†÷ ‚ HJÀ8ú<R'¶Ÿ2’ƒ(¦®¾ƒ˜^zÃ‚CV
-H¼@Ì-:L­Ç§ƒ´:—ªÊªœ•Ï	ÓN“&p
-ƒ‹É8ù¦èd']¡œ×•-J¿ —W7aw»Ñ]½ÇZ†¬ß(9ËE9é¡Öå°fm•İ-¢¢\Ö=lóš)IÆàØ>á¬ş¦LT´c[È@>[×Ó¥,ÜäÎœŠ²=6Œq×…`˜"qÛ;n¿B´îß‡#H‰EyKªå\µûBğ¡q’Ø¨„"GUß²ÉF²òmQç‹Zhœ; JdáL/½¿G™nDEG±†ƒY]uŸ8ğ±Ÿk
+ ‚a0‚]0‚E !ŞH+¼ñj¢×§2¿”;™¼„I˜0	*†H†÷ 0½10	UUS10	UOH10U	Cleveland10U4410510U
+Calyx Labs Inc.10UEngineering1'0%UTristen Martinez (aka Calyxia)1$0"	*†H†÷	tristen@calyxmail.org0261122000100Z361119000100Z0½10	UUS10	UOH10U	Cleveland10U4410510U
+Calyx Labs Inc.10UEngineering1'0%UTristen Martinez (aka Calyxia)1$0"	*†H†÷	tristen@calyxmail.org0‚"0	*†H†÷ ‚ 0‚
+‚ œc­&_S,Xi-ŞÿÌ|Œ@¬CèÜ¯ÒİÍ*eˆóÖ:Ô¢?TŸó¬3ò3˜WJ$Å«ÇkŒ(´î
+‡k÷‘ èÛús´êR¡ê6
+ŒIÂNDqşnsÆ¹8zbÌ1Jİ¸IGZ¹ìH#_¤ö"‡6ÛŞ™3`×z6¯ ¼?¨¯pê«ÄºQ˜³u¼á\cSè²æ.üƒ•EAşq.CE8¼¾.˜A«¯-cáD¾m?õ¬WëŸs*L}M@"ÿ‹‹/Uş.†edcÃMÉ³o@wşé/DÅÕHbXW¶?ôè~#ŞW¼âIjg!Ò0@•i&“ £S0Q0Um,-‘¶"EXÒ¥ËJùÆ,¹0U#0€m,-‘¶"EXÒ¥ËJùÆ,¹0Uÿ0ÿ0	*†H†÷ ‚ z×l]ØŠ0äqğ5Q´´_áøsMÕTD/¡¥;É”¸½TY9¢>¥ëÁî¯é,Ü’ïÉg×¥¦+›XÜé¬¼Wj¶‹aøÄøhUvâUŒ`©¯ÒÄ‹ÙqTÉ~ìÍ9Ùd^¯ˆs/è"ç°'_c}mÖÿV’ÓçkQİê``p£±VP¯ğ?·ÆÈôh6µ•»_I:H¢{PY‚¨sµe»œLS™yá˜áHvÒq+0¾l±¶ Mº¨òvÎ2SÔ> ó(Zµ&½°Ã‡BëOÁ Š*3ùäÎnjxä´G;y[ö[±ÒØ×uô6ğ1‚ç0‚ã0Ö0½10	UUS10	UOH10U	Cleveland10U4410510U
+Calyx Labs Inc.10UEngineering1'0%UTristen Martinez (aka Calyxia)1$0"	*†H†÷	tristen@calyxmail.org!ŞH+¼ñj¢×§2¿”;™¼„I˜0	`†He ä0	*†H†÷	1	*†H†÷0	*†H†÷	1261122000100Z0/	*†H†÷	1" ”x^v¬å'¥¯=ª{F C	‚’Ì/aK{¸:•©ş 0y	*†H†÷	1l0j0	`†He*0	`†He0	`†He0
+*†H†÷0*†H†÷ €0*†H†÷@0+0*†H†÷(0	*†H†÷ ‚ T<•¬Á;}É`ø™p)M>´%qª‘¿ÃÂ”1åÑÚ·§FhO•k°³¯àÀç3KîUÙq?d†oª¶ÁâDNu·/ãQ4ä9¾øJ<ÎitïrL /‘”D]‚+/•(Ù£)İ£¬Ì‘Üµø­ÔÁº]sÿpQ]È ¹xM½â¾Ú*õÿ=Â÷tfìnP—ŸGhoVŞ¯YÖû®¤ØnF+'†É•—Aoé„¤:pD)&Ë`ÏÌŠ°:ŞjJÊ…¸ê	³ 	S>>bG3âcr÷ëú \ÛŞ^ÂºCÀsÁSûRğsÙ9Ò±¥§˜~8&±4%Û[~.\ª

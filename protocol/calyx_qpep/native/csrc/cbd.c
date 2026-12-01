@@ -1,35 +1,37 @@
 /*
- * OpenQPEP Native C99 Centered Binomial Distribution (CBD_1 / CBD_2) Samplers,
- * Calyx Sovereign-Pentad Sovereign-Pentad Plain-LWE Matrix-Vector Accelerators, and ABI Probe.
- * Official Release 1.1.0 — Calyx Labs Inc. (CPOSLS-1.0)
+ * OpenQPEP Native C99 Centered Binomial Distribution (CBD_1 / CBD_2) Samplers and ABI Probe.
+ * Official Release 1.3.0 — Calyx Labs Inc. (CPOSLS-1.0)
  */
-#include <stdint.h>
-#include <stddef.h>
+#include "openqpep.h"
 
-#define QLX_Q 3329
-#define QVS_Q 8380417
+#define QLX_Q OPENQPEP_QLX_Q
+#define QVS_Q OPENQPEP_QVS_Q
 
-/* Capability bitmask returned by openqpep_native_abi_info() */
-#define ABI_PORTABLE_C99 0x01
-#define ABI_AVX2         0x02
-#define ABI_NEON         0x04
+OPENQPEP_API uint32_t openqpep_abi_version(void) {
+    return OPENQPEP_ABI_VERSION;
+}
 
-uint32_t openqpep_native_abi_info(void) {
-    uint32_t flags = ABI_PORTABLE_C99;
+OPENQPEP_API const char *openqpep_version_string(void) {
+    return OPENQPEP_VERSION_STRING;
+}
+
+OPENQPEP_API uint32_t openqpep_native_abi_info(void) {
+    uint32_t flags = OPENQPEP_ABI_FLAG_C99;
 #if defined(__AVX2__)
-    flags |= ABI_AVX2;
+    flags |= OPENQPEP_ABI_FLAG_AVX2;
 #endif
 #if defined(__ARM_NEON) || defined(__aarch64__)
-    flags |= ABI_NEON;
+    flags |= OPENQPEP_ABI_FLAG_NEON;
 #endif
     return flags;
 }
 
 static inline int32_t ct_caddq_cbd(int32_t a, int32_t q) {
-    return a + ((a >> 31) & q);
+    int32_t mask = -(int32_t)((uint32_t)a >> 31);
+    return a + (mask & q);
 }
 
-void openqpep_cbd2_3329(const uint8_t *buf, int32_t *out) {
+OPENQPEP_API void openqpep_cbd2_3329(const uint8_t *buf, int32_t *out) {
     if (!buf || !out) return;
     for (int i = 0; i < 128; i++) {
         uint8_t b = buf[i];
@@ -44,7 +46,7 @@ void openqpep_cbd2_3329(const uint8_t *buf, int32_t *out) {
     }
 }
 
-void openqpep_cbd1_3329(const uint8_t *buf, int32_t *out) {
+OPENQPEP_API void openqpep_cbd1_3329(const uint8_t *buf, int32_t *out) {
     if (!buf || !out) return;
     for (int i = 0; i < 64; i++) {
         uint8_t b = buf[i];
@@ -57,7 +59,7 @@ void openqpep_cbd1_3329(const uint8_t *buf, int32_t *out) {
     }
 }
 
-void openqpep_cbd2_qvs(const uint8_t *buf, int32_t *out) {
+OPENQPEP_API void openqpep_cbd2_qvs(const uint8_t *buf, int32_t *out) {
     if (!buf || !out) return;
     for (int i = 0; i < 128; i++) {
         uint8_t b = buf[i];
@@ -69,45 +71,5 @@ void openqpep_cbd2_qvs(const uint8_t *buf, int32_t *out) {
         int32_t d1 = a1 - b1;
         out[2 * i] = ct_caddq_cbd(d0, QVS_Q);
         out[2 * i + 1] = ct_caddq_cbd(d1, QVS_Q);
-    }
-}
-
-/*
- * Calyx Sovereign-Pentad (CSP-Omega): Native C99 Unstructured Plain-LWE
- * row-accumulated matrix-vector multiply over Z_65536 (zero ring ideal / zero NTT).
- * Computes dst[j] = (dst[j] + scalar * row[j]) mod 65536 for j in [0, n).
- */
-void openqpep_plain_lwe_row_accum_u16(
-    uint16_t *dst,
-    const uint16_t *row,
-    uint16_t scalar,
-    uint32_t n
-) {
-    if (!dst || !row) return;
-    for (uint32_t j = 0; j < n; j++) {
-        dst[j] = (uint16_t)(dst[j] + (uint16_t)(scalar * row[j]));
-    }
-}
-
-/*
- * Computes dot_out[j] = (e_row[j] + sum_{k=0}^{n-1} a_row[k] * s_flat[k * nbar + j]) mod 65536
- * for j in [0, nbar).
- */
-void openqpep_plain_lwe_keygen_row_u16(
-    uint16_t *b_row,
-    const uint16_t *e_row,
-    const uint16_t *a_row,
-    const uint16_t *s_flat,
-    uint32_t n,
-    uint32_t nbar
-) {
-    if (!b_row || !e_row || !a_row || !s_flat) return;
-    for (uint32_t j = 0; j < nbar; j++) {
-        uint16_t acc = e_row[j];
-        for (uint32_t k = 0; k < n; k++) {
-            size_t idx = (size_t)k * (size_t)nbar + (size_t)j;
-            acc = (uint16_t)(acc + (uint16_t)(a_row[k] * s_flat[idx]));
-        }
-        b_row[j] = acc;
     }
 }
